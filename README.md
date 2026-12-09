@@ -107,6 +107,7 @@ curl -s localhost:8080/api/v1/executions/<id>/events
 | `GET`  | `/api/v1/executions/{id}` | Execution status + output |
 | `GET`  | `/api/v1/executions/{id}/events` | Full event history |
 | `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
+| `POST` | `/api/v1/executions/{id}/signals/{name}` | Send a signal (JSON payload) |
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
@@ -149,12 +150,13 @@ CI runs the suite with the race detector against a Postgres service container.
 - [ADR 0002](docs/adr/0002-postgres-as-queue.md) — Postgres is the queue before any broker
 - [ADR 0003](docs/adr/0003-at-least-once-exactly-once-effects.md) — at-least-once execution, exactly-once effects
 - [ADR 0004](docs/adr/0004-panic-for-replay-blocking.md) — panic/recover unwinds a blocked replay
+- [ADR 0005](docs/adr/0005-timers-as-delayed-tasks.md) — timers are delayed tasks on the queue
 
 ## Roadmap
 
 - [x] **Week 1** — domain model, event store, deterministic replay, task queue, worker pool, HTTP API
 - [x] **Week 2** — lease heartbeats, retry backoff with jitter, activity result deduplication, cancellation
-- [ ] **Week 3** — durable timers, signals, sagas/compensation
+- [x] **Week 3** — durable timers, signals, sagas/compensation
 - [ ] **Week 4** — polished Go SDK, SSE stream, CLI
 - [ ] **Week 5** — dashboard: DAG, event timeline
 - [ ] **Week 6** — replay scrubber, chaos controls, demo saga
