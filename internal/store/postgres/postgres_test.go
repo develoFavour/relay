@@ -1,0 +1,201 @@
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/internal/store"
+	"github.com/develoFavour/relay/internal/store/postgres"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// newTestStore connects to TEST_DATABASE_URL, applies migrations, and
+// truncates the tables so each test starts clean. It skips when no
+// database is available (unit-only runs).
+func newTestStore(t *testing.T) *postgres.Store {
+	t.Helper()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `truncate executions cascade`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	return postgres.New(pool)
+}
+
+func newExecution(t *testing.T) (domain.Execution, []domain.Event) {
+	t.Helper()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	exec := domain.Execution{
+		ID:              uuid.New(),
+		WorkflowName:    "test-workflow",
+		WorkflowVersion: 1,
+		Status:          domain.StatusPending,
+		Input:           json.RawMessage(`{"x":1}`),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	payload, err := domain.EncodePayload(domain.ExecutionStarted{
+		Workflow: "test-workflow", Version: 1, Input: exec.Input, StartedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("encode payload: %v", err)
+	}
+	events := []domain.Event{{
+		ExecutionID: exec.ID, Type: domain.EventExecutionStarted, Payload: payload, CreatedAt: now,
+	}}
+	return exec, events
+}
+
+func TestCreateAndLoad(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+
+	now := time.Now().UTC()
+	task := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskWorkflow,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+		// VisibleAt intentionally zero: it must be claimable immediately.
+	}
+	if err := st.CreateExecution(ctx, exec, events, []domain.Task{task}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.CurrentSeq != 1 || got.Status != domain.StatusPending {
+		t.Fatalf("unexpected execution: %+v", got)
+	}
+
+	history, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	if len(history) != 1 || history[0].Seq != 1 || history[0].Type != domain.EventExecutionStarted {
+		t.Fatalf("unexpected history: %+v", history)
+	}
+
+	leased, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w1", time.Minute)
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if leased == nil || leased.ID != task.ID {
+		t.Fatalf("unexpected claim: %+v", leased)
+	}
+	// The task is leased now: a second worker must get nothing.
+	if second, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w2", time.Minute); err != nil || second != nil {
+		t.Fatalf("second claim = %+v, %v; want nil", second, err)
+	}
+
+	if err := st.CompleteTask(ctx, task.ID); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+}
+
+func TestAppendIsOptimistic(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	if err := st.CreateExecution(ctx, exec, events, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	payload, err := domain.EncodePayload(domain.ActivityScheduled{Name: "a"})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	newEvent := domain.Event{ExecutionID: exec.ID, Type: domain.EventActivityScheduled, Payload: payload, CreatedAt: time.Now()}
+
+	seq, err := st.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID, ExpectedSeq: 1,
+		Events:     []domain.Event{newEvent},
+		Projection: &store.ExecutionProjection{Status: domain.StatusRunning},
+	})
+	if err != nil {
+		t.Fatalf("first append: %v", err)
+	}
+	if seq != 2 {
+		t.Fatalf("new seq = %d, want 2", seq)
+	}
+
+	// A stale writer with the old sequence must be rejected.
+	_, err = st.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID, ExpectedSeq: 1,
+		Events: []domain.Event{newEvent},
+	})
+	if !errors.Is(err, domain.ErrConcurrentUpdate) {
+		t.Fatalf("stale append error = %v, want ErrConcurrentUpdate", err)
+	}
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Status != domain.StatusRunning || got.CurrentSeq != 2 {
+		t.Fatalf("unexpected execution: %+v", got)
+	}
+
+	history, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	if len(history) != 2 || history[1].Seq != 2 {
+		t.Fatalf("unexpected history: %+v", history)
+	}
+}
+
+func TestRequeueExpiredLease(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	now := time.Now().UTC()
+	task := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskWorkflow,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, exec, events, []domain.Task{task}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// A negative lease expires immediately.
+	claimed, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w1", -time.Minute)
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claimed == nil {
+		t.Fatal("claim returned no task")
+	}
+	n, err := st.RequeueExpired(ctx)
+	if err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("requeued %d tasks, want 1", n)
+	}
+	again, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w2", time.Minute)
+	if err != nil || again == nil {
+		t.Fatalf("re-claim = %+v, %v; want a task", again, err)
+	}
+}
