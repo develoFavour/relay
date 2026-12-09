@@ -13,6 +13,9 @@ coverage.html
 node_modules/
 web/.next/
 web/out/
+web/next-env.d.ts
+web/AGENTS.md
+*.tsbuildinfo
 
 # Editor and OS noise
 .DS_Store

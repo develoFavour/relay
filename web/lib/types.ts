@@ -1,0 +1,46 @@
+// DTOs mirroring the Go API responses (internal/api).
+
+export type ExecutionStatus =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "compensating"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface Execution {
+  id: string;
+  workflow: string;
+  version: number;
+  status: ExecutionStatus;
+  input?: unknown;
+  output?: unknown;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EventType =
+  | "ExecutionStarted"
+  | "ActivityScheduled"
+  | "ActivityCompleted"
+  | "ActivityFailed"
+  | "TimerStarted"
+  | "TimerFired"
+  | "SignalReceived"
+  | "WorkflowCompleted"
+  | "WorkflowFailed"
+  | "WorkflowCancelled";
+
+export interface ExecutionEvent {
+  seq: number;
+  type: EventType;
+  // Payload shapes depend on the event type; see internal/domain/event.go.
+  payload: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface ApiErrorBody {
+  error: { code: string; message: string };
+}

@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+:root {
+  --background: #05060f;
+  --foreground: #e8ecff;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+}
+
+body {
+  color: var(--foreground);
+  background:
+    radial-gradient(1200px 800px at 70% -10%, #141a3d 0%, transparent 55%),
+    var(--background);
+  min-height: 100vh;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+/* React Flow inherits the dark theme. */
+.react-flow {
+  --xy-background-color: transparent;
+}
