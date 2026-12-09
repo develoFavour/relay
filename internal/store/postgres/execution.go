@@ -157,6 +157,21 @@ func (s *Store) LoadEvents(ctx context.Context, id uuid.UUID) ([]domain.Event, e
 func (s *Store) AppendEvents(ctx context.Context, req store.AppendRequest) (int64, error) {
 	var newSeq int64
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Claim the activity outcome first: a duplicate must not advance
+		// the sequence or append a second completion event.
+		if req.DedupKey != "" {
+			tag, err := tx.Exec(ctx, `
+				insert into activity_results (idempotency_key, execution_id)
+				values ($1, $2)
+				on conflict do nothing`, req.DedupKey, req.ExecutionID)
+			if err != nil {
+				return fmt.Errorf("record activity result: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return domain.ErrDuplicate
+			}
+		}
+
 		err := tx.QueryRow(ctx, `
 			update executions
 			set current_seq = current_seq + $2, updated_at = now()

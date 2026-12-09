@@ -164,6 +164,57 @@ func TestWorkflowRunsEndToEnd(t *testing.T) {
 	}
 }
 
+func TestDuplicateActivityResultIsRecordedOnce(t *testing.T) {
+	t.Parallel()
+
+	eng, st := newTestEngine(t)
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{
+		Workflow: testWorkflowName, Version: 1, Input: json.RawMessage(`{"name":"relay"}`),
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// The first workflow task schedules the activity.
+	wfTask, err := st.ClaimTask(ctx, domain.TaskWorkflow, "test", time.Minute)
+	if err != nil || wfTask == nil {
+		t.Fatalf("claim workflow task: %v, %v", wfTask, err)
+	}
+	if err := eng.ProcessWorkflowTask(ctx, *wfTask); err != nil {
+		t.Fatalf("process workflow task: %v", err)
+	}
+	if err := st.CompleteTask(ctx, wfTask.ID); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+
+	// Process the same activity task twice, as two workers could after a
+	// lease expiry. The outcome must land in the log exactly once.
+	actTask, err := st.ClaimTask(ctx, domain.TaskActivity, "test", time.Minute)
+	if err != nil || actTask == nil {
+		t.Fatalf("claim activity task: %v, %v", actTask, err)
+	}
+	for i := range 2 {
+		if err := eng.ProcessActivityTask(ctx, *actTask); err != nil {
+			t.Fatalf("activity attempt %d: %v", i+1, err)
+		}
+	}
+
+	events, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	var completions int
+	for _, ev := range events {
+		if ev.Type == domain.EventActivityCompleted {
+			completions++
+		}
+	}
+	if completions != 1 {
+		t.Fatalf("recorded %d activity completions, want 1", completions)
+	}
+}
+
 func TestStartValidatesRequest(t *testing.T) {
 	t.Parallel()
 

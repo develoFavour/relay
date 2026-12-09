@@ -151,7 +151,7 @@ func (e *Engine) ProcessActivityTask(ctx context.Context, task domain.Task) erro
 
 	fn, ok := e.registry.Activity(payload.Name)
 	if !ok {
-		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name,
+		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, payload.IdempotencyKey,
 			fmt.Errorf("activity %q is not registered", payload.Name))
 	}
 
@@ -167,7 +167,7 @@ func (e *Engine) ProcessActivityTask(ctx context.Context, task domain.Task) erro
 	}
 	result, err := json.Marshal(out)
 	if err != nil {
-		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name,
+		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, payload.IdempotencyKey,
 			fmt.Errorf("encode activity result: %w", err))
 	}
 
@@ -175,7 +175,7 @@ func (e *Engine) ProcessActivityTask(ctx context.Context, task domain.Task) erro
 	if err != nil {
 		return err
 	}
-	return e.appendFact(ctx, task.ExecutionID, domain.EventActivityCompleted, completed)
+	return e.appendFact(ctx, task.ExecutionID, domain.EventActivityCompleted, completed, payload.IdempotencyKey)
 }
 
 // FailActivity records a permanent activity failure and wakes the
@@ -185,7 +185,7 @@ func (e *Engine) FailActivity(ctx context.Context, task domain.Task, cause error
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return fmt.Errorf("decode activity task %s: %w", task.ID, err)
 	}
-	return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, cause)
+	return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, payload.IdempotencyKey, cause)
 }
 
 // FailExecution records a terminal failure for an execution.
@@ -303,8 +303,9 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 
 // appendFact records an activity outcome, which must never be lost.
 // Unlike workflow decisions, facts cannot be re-derived, so concurrent
-// conflicts are retried instead of discarded.
-func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ domain.EventType, payload json.RawMessage) error {
+// conflicts are retried instead of discarded. The dedup key makes a
+// repeated outcome a no-op instead of a duplicate event.
+func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ domain.EventType, payload json.RawMessage, dedupKey string) error {
 	const maxRetries = 5
 	var lastErr error
 	for range maxRetries {
@@ -323,6 +324,7 @@ func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ doma
 		_, err = e.store.AppendEvents(ctx, store.AppendRequest{
 			ExecutionID: exec.ID,
 			ExpectedSeq: exec.CurrentSeq,
+			DedupKey:    dedupKey,
 			Events: []domain.Event{{
 				ExecutionID: exec.ID, Type: typ, Payload: payload, CreatedAt: now,
 			}},
@@ -330,6 +332,12 @@ func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ doma
 			Projection: &store.ExecutionProjection{Status: domain.StatusRunning},
 		})
 		if err == nil {
+			return nil
+		}
+		if errors.Is(err, domain.ErrDuplicate) {
+			// This outcome was already recorded: a duplicate execution is
+			// harmless, which is exactly the guarantee we want.
+			e.log.Debug("activity outcome already recorded", "execution", executionID, "key", dedupKey)
 			return nil
 		}
 		if !errors.Is(err, domain.ErrConcurrentUpdate) {
@@ -340,12 +348,12 @@ func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ doma
 	return fmt.Errorf("append %s: %w", typ, lastErr)
 }
 
-func (e *Engine) appendActivityFailure(ctx context.Context, executionID uuid.UUID, name string, cause error) error {
+func (e *Engine) appendActivityFailure(ctx context.Context, executionID uuid.UUID, name, dedupKey string, cause error) error {
 	payload, err := domain.EncodePayload(domain.ActivityFailed{Name: name, Error: cause.Error()})
 	if err != nil {
 		return err
 	}
-	return e.appendFact(ctx, executionID, domain.EventActivityFailed, payload)
+	return e.appendFact(ctx, executionID, domain.EventActivityFailed, payload, dedupKey)
 }
 
 func (e *Engine) failExecution(ctx context.Context, exec domain.Execution, cause error) error {

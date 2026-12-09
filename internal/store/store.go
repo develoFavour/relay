@@ -54,6 +54,10 @@ type AppendRequest struct {
 	ExpectedSeq int64
 	Events      []domain.Event
 	Tasks       []domain.Task
+	// DedupKey, when set, makes the append idempotent: if an activity
+	// outcome was already recorded for this key, nothing is written and
+	// domain.ErrDuplicate is returned.
+	DedupKey string
 	// Projection optionally updates the cached execution row in the
 	// same transaction.
 	Projection *ExecutionProjection

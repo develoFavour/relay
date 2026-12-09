@@ -15,18 +15,20 @@ import (
 
 // Store is a concurrency-safe in-memory implementation of store.Store.
 type Store struct {
-	mu         sync.Mutex
-	executions map[uuid.UUID]domain.Execution
-	events     map[uuid.UUID][]domain.Event
-	tasks      map[uuid.UUID]domain.Task
+	mu              sync.Mutex
+	executions      map[uuid.UUID]domain.Execution
+	events          map[uuid.UUID][]domain.Event
+	tasks           map[uuid.UUID]domain.Task
+	activityResults map[string]struct{}
 }
 
 // New returns an empty store.
 func New() *Store {
 	return &Store{
-		executions: make(map[uuid.UUID]domain.Execution),
-		events:     make(map[uuid.UUID][]domain.Event),
-		tasks:      make(map[uuid.UUID]domain.Task),
+		executions:      make(map[uuid.UUID]domain.Execution),
+		events:          make(map[uuid.UUID][]domain.Event),
+		tasks:           make(map[uuid.UUID]domain.Task),
+		activityResults: make(map[string]struct{}),
 	}
 }
 
@@ -98,6 +100,12 @@ func (s *Store) AppendEvents(_ context.Context, req store.AppendRequest) (int64,
 	exec, ok := s.executions[req.ExecutionID]
 	if !ok {
 		return 0, domain.ErrNotFound
+	}
+	if req.DedupKey != "" {
+		if _, exists := s.activityResults[req.DedupKey]; exists {
+			return 0, domain.ErrDuplicate
+		}
+		s.activityResults[req.DedupKey] = struct{}{}
 	}
 	if exec.CurrentSeq != req.ExpectedSeq {
 		return 0, domain.ErrConcurrentUpdate

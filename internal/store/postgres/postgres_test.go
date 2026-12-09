@@ -166,6 +166,46 @@ func TestAppendIsOptimistic(t *testing.T) {
 	}
 }
 
+func TestAppendDeduplicatesByKey(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	if err := st.CreateExecution(ctx, exec, events, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	payload, err := domain.EncodePayload(domain.ActivityCompleted{Name: "a"})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	req := store.AppendRequest{
+		ExecutionID: exec.ID,
+		ExpectedSeq: 1,
+		DedupKey:    "dedup-key-1",
+		Events: []domain.Event{{
+			ExecutionID: exec.ID, Type: domain.EventActivityCompleted,
+			Payload: payload, CreatedAt: time.Now(),
+		}},
+	}
+	if _, err := st.AppendEvents(ctx, req); err != nil {
+		t.Fatalf("first append: %v", err)
+	}
+
+	// Same dedup key with a fresh sequence: only dedup can reject it.
+	req.ExpectedSeq = 2
+	if _, err := st.AppendEvents(ctx, req); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("second append error = %v, want ErrDuplicate", err)
+	}
+
+	history, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history has %d events, want 2 (start + one completion)", len(history))
+	}
+}
+
 func TestExtendLease(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
