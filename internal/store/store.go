@@ -1,0 +1,64 @@
+// Package store defines Relay's persistence port. The engine and
+// workers depend on this interface; Postgres is the production adapter
+// and the memory package is used by tests.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/google/uuid"
+)
+
+// Store is the persistence contract required by the engine and workers.
+type Store interface {
+	// CreateExecution atomically inserts an execution with its initial
+	// events and tasks. It returns domain.ErrDuplicate when the
+	// execution ID already exists.
+	CreateExecution(ctx context.Context, exec domain.Execution, events []domain.Event, tasks []domain.Task) error
+	// GetExecution loads the projected execution row.
+	GetExecution(ctx context.Context, id uuid.UUID) (domain.Execution, error)
+	// ListExecutions returns executions, newest first.
+	ListExecutions(ctx context.Context, limit int) ([]domain.Execution, error)
+	// LoadEvents returns the full history ordered by sequence.
+	LoadEvents(ctx context.Context, id uuid.UUID) ([]domain.Event, error)
+	// AppendEvents atomically appends events/tasks and updates the
+	// projection. It returns domain.ErrConcurrentUpdate when another
+	// writer advanced the execution past req.ExpectedSeq.
+	AppendEvents(ctx context.Context, req AppendRequest) (int64, error)
+
+	// ClaimTask leases the oldest ready task of kind, or returns nil.
+	ClaimTask(ctx context.Context, kind domain.TaskKind, workerID string, lease time.Duration) (*domain.Task, error)
+	// CompleteTask marks a leased task done.
+	CompleteTask(ctx context.Context, id uuid.UUID) error
+	// ReleaseTask returns a leased task to the queue (or fails it) with
+	// the given visibility time.
+	ReleaseTask(ctx context.Context, id uuid.UUID, visibleAt time.Time, final bool) error
+	// RequeueExpired returns leased tasks whose lease expired to the queue.
+	RequeueExpired(ctx context.Context) (int64, error)
+
+	// Ping checks database reachability.
+	Ping(ctx context.Context) error
+}
+
+// AppendRequest is one atomic write to an execution's history.
+type AppendRequest struct {
+	ExecutionID uuid.UUID
+	// ExpectedSeq rejects the append when another writer advanced the
+	// execution first. It guards workflow decisions against stale replays.
+	ExpectedSeq int64
+	Events      []domain.Event
+	Tasks       []domain.Task
+	// Projection optionally updates the cached execution row in the
+	// same transaction.
+	Projection *ExecutionProjection
+}
+
+// ExecutionProjection is a partial update of the execution cache.
+type ExecutionProjection struct {
+	Status domain.ExecutionStatus
+	Output json.RawMessage
+	Error  string
+}

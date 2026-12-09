@@ -1,0 +1,225 @@
+// Package memory is an in-process Store used by tests. It mirrors the
+// Postgres adapter's semantics, including the optimistic sequence check.
+package memory
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/internal/store"
+	"github.com/google/uuid"
+)
+
+// Store is a concurrency-safe in-memory implementation of store.Store.
+type Store struct {
+	mu         sync.Mutex
+	executions map[uuid.UUID]domain.Execution
+	events     map[uuid.UUID][]domain.Event
+	tasks      map[uuid.UUID]domain.Task
+}
+
+// New returns an empty store.
+func New() *Store {
+	return &Store{
+		executions: make(map[uuid.UUID]domain.Execution),
+		events:     make(map[uuid.UUID][]domain.Event),
+		tasks:      make(map[uuid.UUID]domain.Task),
+	}
+}
+
+var _ store.Store = (*Store)(nil)
+
+func (s *Store) CreateExecution(_ context.Context, exec domain.Execution, events []domain.Event, tasks []domain.Task) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.executions[exec.ID]; exists {
+		return domain.ErrDuplicate
+	}
+	exec.CurrentSeq = int64(len(events))
+	s.executions[exec.ID] = cloneExecution(exec)
+	for i, e := range events {
+		e.Seq = int64(i + 1)
+		s.events[exec.ID] = append(s.events[exec.ID], cloneEvent(e))
+	}
+	for _, t := range tasks {
+		s.tasks[t.ID] = cloneTask(t)
+	}
+	return nil
+}
+
+func (s *Store) GetExecution(_ context.Context, id uuid.UUID) (domain.Execution, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	exec, ok := s.executions[id]
+	if !ok {
+		return domain.Execution{}, domain.ErrNotFound
+	}
+	return cloneExecution(exec), nil
+}
+
+func (s *Store) ListExecutions(_ context.Context, limit int) ([]domain.Execution, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	out := make([]domain.Execution, 0, len(s.executions))
+	for _, exec := range s.executions {
+		out = append(out, cloneExecution(exec))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) LoadEvents(_ context.Context, id uuid.UUID) ([]domain.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	events := make([]domain.Event, len(s.events[id]))
+	for i, e := range s.events[id] {
+		events[i] = cloneEvent(e)
+	}
+	return events, nil
+}
+
+func (s *Store) AppendEvents(_ context.Context, req store.AppendRequest) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	exec, ok := s.executions[req.ExecutionID]
+	if !ok {
+		return 0, domain.ErrNotFound
+	}
+	if exec.CurrentSeq != req.ExpectedSeq {
+		return 0, domain.ErrConcurrentUpdate
+	}
+
+	seq := exec.CurrentSeq
+	for _, e := range req.Events {
+		seq++
+		e.Seq = seq
+		s.events[req.ExecutionID] = append(s.events[req.ExecutionID], cloneEvent(e))
+	}
+	exec.CurrentSeq = seq
+	if p := req.Projection; p != nil {
+		exec.Status = p.Status
+		if len(p.Output) > 0 {
+			exec.Output = append([]byte(nil), p.Output...)
+		}
+		if p.Error != "" {
+			exec.Error = p.Error
+		}
+	}
+	exec.UpdatedAt = time.Now()
+	s.executions[req.ExecutionID] = exec
+	for _, t := range req.Tasks {
+		s.tasks[t.ID] = cloneTask(t)
+	}
+	return seq, nil
+}
+
+func (s *Store) ClaimTask(_ context.Context, kind domain.TaskKind, workerID string, lease time.Duration) (*domain.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	var best *domain.Task
+	for id, t := range s.tasks {
+		if t.Kind != kind || t.Status != domain.TaskPending || t.VisibleAt.After(now) {
+			continue
+		}
+		if best == nil || t.VisibleAt.Before(best.VisibleAt) ||
+			(t.VisibleAt.Equal(best.VisibleAt) && id.String() < best.ID.String()) {
+			candidate := t
+			best = &candidate
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	best.Status = domain.TaskLeased
+	best.LockedBy = workerID
+	best.LockedUntil = now.Add(lease)
+	best.Attempt++
+	s.tasks[best.ID] = *best
+	return best, nil
+}
+
+func (s *Store) CompleteTask(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.tasks[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	t.Status = domain.TaskDone
+	s.tasks[id] = t
+	return nil
+}
+
+func (s *Store) ReleaseTask(_ context.Context, id uuid.UUID, visibleAt time.Time, final bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.tasks[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	if final {
+		t.Status = domain.TaskFailed
+	} else {
+		t.Status = domain.TaskPending
+	}
+	t.VisibleAt = visibleAt
+	t.LockedBy = ""
+	t.LockedUntil = time.Time{}
+	s.tasks[id] = t
+	return nil
+}
+
+func (s *Store) RequeueExpired(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+	now := time.Now()
+	for id, t := range s.tasks {
+		if t.Status == domain.TaskLeased && t.LockedUntil.Before(now) {
+			t.Status = domain.TaskPending
+			t.LockedBy = ""
+			t.LockedUntil = time.Time{}
+			t.VisibleAt = now
+			s.tasks[id] = t
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *Store) Ping(context.Context) error { return nil }
+
+func cloneExecution(e domain.Execution) domain.Execution {
+	e.Input = append([]byte(nil), e.Input...)
+	e.Output = append([]byte(nil), e.Output...)
+	return e
+}
+
+func cloneEvent(e domain.Event) domain.Event {
+	e.Payload = append([]byte(nil), e.Payload...)
+	return e
+}
+
+func cloneTask(t domain.Task) domain.Task {
+	t.Payload = append([]byte(nil), t.Payload...)
+	return t
+}
