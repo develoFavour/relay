@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,7 +18,17 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxBodyBytes = 1 << 20 // 1 MiB
+const (
+	maxBodyBytes = 1 << 20 // 1 MiB
+
+	// ssePollInterval is how often an idle stream checks for new events.
+	// Postgres LISTEN/NOTIFY can replace this behind the same endpoint.
+	ssePollInterval = 250 * time.Millisecond
+	// sseBatchSize caps events per poll.
+	sseBatchSize = 200
+	// sseKeepAlive keeps proxies from closing an idle stream.
+	sseKeepAlive = 15 * time.Second
+)
 
 // Server holds the HTTP dependencies.
 type Server struct {
@@ -37,6 +48,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /api/v1/executions/{id}/events", s.handleEvents)
 	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/v1/executions/{id}/signals/{name}", s.handleSignal)
+	mux.HandleFunc("GET /api/v1/executions/{id}/stream", s.handleStream)
 	return s.withMiddleware(mux)
 }
 
@@ -190,6 +202,89 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
+// handleStream tails an execution's events over Server-Sent Events: it
+// replays the existing history, streams new events, and ends when the
+// execution reaches a terminal state.
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.store.GetExecution(r.Context(), id); err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "streaming is not supported by this server")
+		return
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ctx := r.Context()
+	var lastSeq int64
+	lastWrite := time.Now()
+	for {
+		// Read the status first: if it is terminal, no further events can
+		// be appended, so an empty read afterwards is final.
+		exec, err := s.store.GetExecution(ctx, id)
+		if err != nil {
+			return
+		}
+		events, err := s.store.EventsAfter(ctx, id, lastSeq, sseBatchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("stream events", "execution", id, "error", err)
+			}
+			return
+		}
+		if len(events) > 0 {
+			for _, e := range events {
+				writeSSE(w, "event", eventResponse{
+					Seq: e.Seq, Type: string(e.Type), Payload: e.Payload, CreatedAt: e.CreatedAt,
+				})
+				lastSeq = e.Seq
+			}
+			flusher.Flush()
+			lastWrite = time.Now()
+			continue // there may be more
+		}
+		if exec.Status.Terminal() {
+			writeSSE(w, "end", map[string]string{"status": string(exec.Status)})
+			flusher.Flush()
+			return
+		}
+
+		if time.Since(lastWrite) >= sseKeepAlive {
+			fmt.Fprint(w, ": keep-alive\n\n")
+			flusher.Flush()
+			lastWrite = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(ssePollInterval):
+		}
+	}
+}
+
+// writeSSE writes one Server-Sent Event. Errors are ignored: a failed
+// write means the client is gone, and the request context ends the loop.
+func writeSSE(w io.Writer, event string, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+}
+
 func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
@@ -292,4 +387,12 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+// Flush preserves http.Flusher through the middleware wrapper, which SSE
+// streaming depends on.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }

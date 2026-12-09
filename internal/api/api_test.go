@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,11 +9,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/develoFavour/relay/examples/hello"
 	"github.com/develoFavour/relay/internal/api"
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store/memory"
+	"github.com/develoFavour/relay/internal/worker"
 )
 
 func newHandler(t *testing.T) http.Handler {
@@ -200,6 +203,76 @@ func TestSignalExecution(t *testing.T) {
 	rec = serve(t, h, http.MethodPost, "/api/v1/executions/99999999-9999-9999-9999-999999999999/signals/x", `{}`)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown execution status = %d, want 404", rec.Code)
+	}
+}
+
+func TestStreamExecution(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register example: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.New(st, reg, log, engine.Config{})
+
+	// Run the workers so the execution actually advances while streaming.
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "sse-worker",
+		Concurrency:  1,
+		Lease:        time.Minute,
+		PollInterval: 5 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	srv := httptest.NewServer(api.New(eng, st, log))
+	t.Cleanup(srv.Close)
+
+	exec, err := eng.Start(ctx, engine.StartRequest{
+		Workflow: hello.WorkflowName,
+		Version:  hello.WorkflowVersion,
+		Input:    json.RawMessage(`{"name":"sse"}`),
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		srv.URL+"/api/v1/executions/"+exec.ID.String()+"/stream", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{
+		"ExecutionStarted", "ActivityScheduled", "ActivityCompleted",
+		"WorkflowCompleted", "event: end",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("stream is missing %q:\n%s", want, text)
+		}
 	}
 }
 
