@@ -206,6 +206,46 @@ func TestAppendDeduplicatesByKey(t *testing.T) {
 	}
 }
 
+func TestEventsAfter(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	if err := st.CreateExecution(ctx, exec, events, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// Append two more events.
+	for i := range 2 {
+		payload, err := domain.EncodePayload(domain.ActivityScheduled{Name: "a"})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		_, err = st.AppendEvents(ctx, store.AppendRequest{
+			ExecutionID: exec.ID,
+			ExpectedSeq: int64(i + 1),
+			Events: []domain.Event{{
+				ExecutionID: exec.ID, Type: domain.EventActivityScheduled,
+				Payload: payload, CreatedAt: time.Now(),
+			}},
+		})
+		if err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+
+	all, err := st.EventsAfter(ctx, exec.ID, 0, 100)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("EventsAfter(0) = %d events, %v; want 3", len(all), err)
+	}
+	tail, err := st.EventsAfter(ctx, exec.ID, 1, 100)
+	if err != nil || len(tail) != 2 || tail[0].Seq != 2 {
+		t.Fatalf("EventsAfter(1) = %+v, %v; want 2 events starting at seq 2", tail, err)
+	}
+	page, err := st.EventsAfter(ctx, exec.ID, 0, 1)
+	if err != nil || len(page) != 1 || page[0].Seq != 1 {
+		t.Fatalf("EventsAfter(0, limit 1) = %+v, %v", page, err)
+	}
+}
+
 func TestExtendLease(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

@@ -93,6 +93,26 @@ func (s *Store) LoadEvents(_ context.Context, id uuid.UUID) ([]domain.Event, err
 	return events, nil
 }
 
+func (s *Store) EventsAfter(_ context.Context, id uuid.UUID, afterSeq int64, limit int) ([]domain.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	var events []domain.Event
+	for _, e := range s.events[id] {
+		if e.Seq <= afterSeq {
+			continue
+		}
+		if len(events) == limit {
+			break
+		}
+		events = append(events, cloneEvent(e))
+	}
+	return events, nil
+}
+
 func (s *Store) AppendEvents(_ context.Context, req store.AppendRequest) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

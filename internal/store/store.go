@@ -24,6 +24,9 @@ type Store interface {
 	ListExecutions(ctx context.Context, limit int) ([]domain.Execution, error)
 	// LoadEvents returns the full history ordered by sequence.
 	LoadEvents(ctx context.Context, id uuid.UUID) ([]domain.Event, error)
+	// EventsAfter returns up to limit events with seq > afterSeq, ordered.
+	// It is the primitive behind tailing (SSE) and incremental reads.
+	EventsAfter(ctx context.Context, id uuid.UUID, afterSeq int64, limit int) ([]domain.Event, error)
 	// AppendEvents atomically appends events/tasks and updates the
 	// projection. It returns domain.ErrConcurrentUpdate when another
 	// writer advanced the execution past req.ExpectedSeq.

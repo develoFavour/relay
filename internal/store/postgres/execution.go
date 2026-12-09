@@ -152,6 +152,39 @@ func (s *Store) LoadEvents(ctx context.Context, id uuid.UUID) ([]domain.Event, e
 	return events, rows.Err()
 }
 
+// EventsAfter returns events past afterSeq, ordered, up to limit.
+func (s *Store) EventsAfter(ctx context.Context, id uuid.UUID, afterSeq int64, limit int) ([]domain.Event, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	rows, err := s.pool.Query(ctx, `
+		select execution_id, seq, type, payload, created_at
+		from events
+		where execution_id = $1 and seq > $2
+		order by seq
+		limit $3`, id, afterSeq, limit)
+	if err != nil {
+		return nil, fmt.Errorf("events after %d: %w", afterSeq, err)
+	}
+	defer rows.Close()
+
+	var events []domain.Event
+	for rows.Next() {
+		var (
+			e       domain.Event
+			typ     string
+			payload []byte
+		)
+		if err := rows.Scan(&e.ExecutionID, &e.Seq, &typ, &payload, &e.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan event: %w", err)
+		}
+		e.Type = domain.EventType(typ)
+		e.Payload = payload
+		events = append(events, e)
+	}
+	return events, rows.Err()
+}
+
 // AppendEvents appends events and tasks and updates the projection in
 // one transaction, guarded by an optimistic sequence check.
 func (s *Store) AppendEvents(ctx context.Context, req store.AppendRequest) (int64, error) {
