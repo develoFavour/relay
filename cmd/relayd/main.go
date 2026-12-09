@@ -1,0 +1,105 @@
+// relayd is the Relay server: HTTP API plus the workflow/activity worker pool.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/develoFavour/relay/examples/hello"
+	"github.com/develoFavour/relay/internal/api"
+	"github.com/develoFavour/relay/internal/config"
+	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/store/postgres"
+	"github.com/develoFavour/relay/internal/worker"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("relayd exited", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer db.Close()
+
+	migrateCtx, migrateCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer migrateCancel()
+	if err := postgres.Migrate(migrateCtx, db); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+
+	st := postgres.New(db)
+	registry := engine.NewRegistry()
+	if err := hello.Register(registry); err != nil {
+		return fmt.Errorf("register example workflows: %w", err)
+	}
+	eng := engine.New(st, registry, log, engine.Config{ActivityTimeout: cfg.ActivityTimeout})
+
+	hostname, _ := os.Hostname()
+	workerID := fmt.Sprintf("%s-%d", hostname, os.Getpid())
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     workerID,
+		Concurrency:  cfg.WorkerCount,
+		Lease:        cfg.LeaseDuration,
+		PollInterval: cfg.PollInterval,
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pool.Run(ctx)
+	}()
+
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           api.New(eng, st, log),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+
+	log.Info("relayd started", "addr", cfg.HTTPAddr, "worker", workerID)
+
+	select {
+	case err := <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("http server: %w", err)
+		}
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Error("http shutdown", "error", err)
+	}
+	wg.Wait()
+	log.Info("relayd stopped")
+	return nil
+}

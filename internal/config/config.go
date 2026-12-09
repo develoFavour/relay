@@ -1,0 +1,101 @@
+// Package config loads Relay's runtime configuration from the environment.
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the relayd runtime configuration.
+type Config struct {
+	HTTPAddr        string
+	DatabaseURL     string
+	WorkerCount     int
+	LeaseDuration   time.Duration
+	PollInterval    time.Duration
+	ActivityTimeout time.Duration
+	ShutdownTimeout time.Duration
+	LogLevel        slog.Level
+}
+
+// Load reads configuration from the environment, applying dev defaults.
+func Load() (Config, error) {
+	cfg := Config{
+		HTTPAddr:    env("HTTP_ADDR", ":8080"),
+		DatabaseURL: env("DATABASE_URL", "postgres://relay:relay@localhost:55433/relay?sslmode=disable"),
+	}
+	var err error
+	if cfg.WorkerCount, err = envInt("WORKER_COUNT", 4); err != nil {
+		return Config{}, err
+	}
+	if cfg.LeaseDuration, err = envDuration("LEASE_DURATION", 30*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.PollInterval, err = envDuration("POLL_INTERVAL", 500*time.Millisecond); err != nil {
+		return Config{}, err
+	}
+	if cfg.ActivityTimeout, err = envDuration("ACTIVITY_TIMEOUT", 30*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.ShutdownTimeout, err = envDuration("SHUTDOWN_TIMEOUT", 10*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.LogLevel, err = envLogLevel("LOG_LEVEL", slog.LevelInfo); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func env(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config %s: %w", key, err)
+	}
+	return v, nil
+}
+
+func envDuration(key string, fallback time.Duration) (time.Duration, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config %s: %w", key, err)
+	}
+	return v, nil
+}
+
+func envLogLevel(key string, fallback slog.Level) (slog.Level, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	switch strings.ToLower(raw) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("config %s: unknown level %q", key, raw)
+	}
+}
