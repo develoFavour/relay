@@ -71,6 +71,7 @@ internal/
 sdk                   public authoring surface for workflows/activities
 examples/hello        example workflow + activity
 examples/travel       saga demo: timer, approval signal, compensation
+web/                  Next.js dashboard (server-rendered pages + live islands)
 ```
 
 Dependency direction points inward: `api` and `worker` depend on `engine`;
@@ -99,6 +100,21 @@ Then fetch it (the worker pool completes it in milliseconds):
 curl -s localhost:8080/api/v1/executions/<id>
 curl -s localhost:8080/api/v1/executions/<id>/events
 ```
+
+### Dashboard
+
+The Next.js dashboard renders executions on the server and keeps the detail
+page live over SSE:
+
+```bash
+cd web
+npm install
+npm run dev                     # http://localhost:3000
+```
+
+It reads the API from `NEXT_PUBLIC_API_URL` (browser) and `API_URL` (server),
+defaulting to `http://localhost:8080`. The API allows the dashboard origin via
+`CORS_ORIGINS` (default `http://localhost:3000`).
 
 ## API
 
@@ -180,8 +196,8 @@ CI runs the suite with the race detector against a Postgres service container.
 - [x] **Week 2** — lease heartbeats, retry backoff with jitter, activity result deduplication, cancellation
 - [x] **Week 3** — durable timers, signals, sagas/compensation
 - [x] **Week 4** — polished Go SDK, SSE stream, CLI
-- [ ] **Week 5** — dashboard: DAG, event timeline
-- [ ] **Week 6** — replay scrubber, chaos controls, demo saga
+- [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
+- [ ] **Week 6** — replay scrubber, chaos controls, demo saga polish
 - [ ] **Week 7** — benchmarks, chaos suite, property tests, architecture doc
 - [ ] **Week 8** — deployment, demo video, write-up
 
