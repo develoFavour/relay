@@ -57,8 +57,10 @@ rebuilt from it.
 
 ```
 cmd/relayd            wiring, graceful shutdown
+cmd/relay-cli         command-line client
 internal/
-  api                 HTTP handlers + middleware (stdlib router)
+  api                 HTTP handlers + middleware (stdlib router, SSE)
+  cli                 CLI commands (pure I/O, testable)
   config              environment configuration
   domain              entities, event types, state rules (no dependencies)
   engine              replay, commands, registry, task processing
@@ -68,6 +70,7 @@ internal/
   worker              task claiming loop, leases, backoff, reaper
 sdk                   public authoring surface for workflows/activities
 examples/hello        example workflow + activity
+examples/travel       saga demo: timer, approval signal, compensation
 ```
 
 Dependency direction points inward: `api` and `worker` depend on `engine`;
@@ -108,9 +111,28 @@ curl -s localhost:8080/api/v1/executions/<id>/events
 | `GET`  | `/api/v1/executions/{id}/events` | Full event history |
 | `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
 | `POST` | `/api/v1/executions/{id}/signals/{name}` | Send a signal (JSON payload) |
+| `GET`  | `/api/v1/executions/{id}/stream` | Live event stream (SSE) |
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
+
+## CLI
+
+`relay-cli` talks to a running API:
+
+```bash
+go run ./cmd/relay-cli start -workflow hello -version 1 -input '{"name":"favour"}'
+go run ./cmd/relay-cli get <id>
+go run ./cmd/relay-cli events <id>
+go run ./cmd/relay-cli watch <id>            # live SSE stream
+go run ./cmd/relay-cli signal <id> approval '{"approved":true}'
+go run ./cmd/relay-cli cancel <id> "no longer needed"
+go run ./cmd/relay-cli list
+go run ./cmd/relay-cli health
+```
+
+The API URL defaults to `$RELAY_API_URL` or `http://localhost:8080` and can be
+overridden with `-api URL`.
 
 ## Configuration
 
@@ -157,7 +179,7 @@ CI runs the suite with the race detector against a Postgres service container.
 - [x] **Week 1** — domain model, event store, deterministic replay, task queue, worker pool, HTTP API
 - [x] **Week 2** — lease heartbeats, retry backoff with jitter, activity result deduplication, cancellation
 - [x] **Week 3** — durable timers, signals, sagas/compensation
-- [ ] **Week 4** — polished Go SDK, SSE stream, CLI
+- [x] **Week 4** — polished Go SDK, SSE stream, CLI
 - [ ] **Week 5** — dashboard: DAG, event timeline
 - [ ] **Week 6** — replay scrubber, chaos controls, demo saga
 - [ ] **Week 7** — benchmarks, chaos suite, property tests, architecture doc
