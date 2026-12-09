@@ -55,9 +55,10 @@ func New(st store.Store, eng *engine.Engine, log *slog.Logger, cfg Config) *Pool
 func (p *Pool) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for range p.cfg.Concurrency {
-		wg.Add(2)
+		wg.Add(3)
 		go func() { defer wg.Done(); p.loop(ctx, domain.TaskWorkflow) }()
 		go func() { defer wg.Done(); p.loop(ctx, domain.TaskActivity) }()
+		go func() { defer wg.Done(); p.loop(ctx, domain.TaskTimer) }()
 	}
 	wg.Add(1)
 	go func() { defer wg.Done(); p.reaper(ctx) }()
@@ -113,6 +114,8 @@ func (p *Pool) runTask(ctx context.Context, task domain.Task) error {
 		return p.engine.ProcessWorkflowTask(ctx, task)
 	case domain.TaskActivity:
 		return p.engine.ProcessActivityTask(ctx, task)
+	case domain.TaskTimer:
+		return p.engine.ProcessTimerTask(ctx, task)
 	default:
 		return fmt.Errorf("unknown task kind %q", task.Kind)
 	}

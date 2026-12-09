@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -54,15 +55,24 @@ func testGreet(_ context.Context, in sdk.ActivityInput) (any, error) {
 
 func newTestEngine(t *testing.T) (*engine.Engine, *memory.Store) {
 	t.Helper()
+	return newTestEngineWith(t, func(reg *engine.Registry) {
+		if err := reg.RegisterWorkflow(testWorkflowName, 1, testWorkflow); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+		if err := reg.RegisterActivity(testActivityName, testGreet); err != nil {
+			t.Fatalf("register activity: %v", err)
+		}
+	})
+}
+
+// newTestEngineWith lets each test register its own workflows and
+// activities on top of a fresh in-memory store.
+func newTestEngineWith(t *testing.T, register func(*engine.Registry)) (*engine.Engine, *memory.Store) {
+	t.Helper()
 
 	st := memory.New()
 	reg := engine.NewRegistry()
-	if err := reg.RegisterWorkflow(testWorkflowName, 1, testWorkflow); err != nil {
-		t.Fatalf("register workflow: %v", err)
-	}
-	if err := reg.RegisterActivity(testActivityName, testGreet); err != nil {
-		t.Fatalf("register activity: %v", err)
-	}
+	register(reg)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := engine.New(st, reg, log, engine.Config{
 		Clock: func() time.Time { return time.Unix(0, 0).UTC() },
@@ -273,6 +283,126 @@ func TestCancelStopsExecution(t *testing.T) {
 	// Cancelling again is a no-op.
 	if err := eng.Cancel(ctx, exec.ID, "again"); err != nil {
 		t.Fatalf("second cancel: %v", err)
+	}
+}
+
+func TestSignalResumesWorkflow(t *testing.T) {
+	t.Parallel()
+
+	eng, st := newTestEngineWith(t, func(reg *engine.Registry) {
+		if err := reg.RegisterWorkflow("waiter", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+			var approval map[string]bool
+			if err := ctx.WaitForSignal("approval").Get(&approval); err != nil {
+				return nil, err
+			}
+			return approval, nil
+		}); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+	})
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "waiter", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// The first replay blocks on the signal and records nothing.
+	drainTasks(t, eng, st)
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status == domain.StatusCompleted {
+		t.Fatal("workflow completed without a signal")
+	}
+
+	if err := eng.Signal(ctx, exec.ID, "approval", json.RawMessage(`{"approved":true}`)); err != nil {
+		t.Fatalf("signal: %v", err)
+	}
+	drainTasks(t, eng, st)
+
+	got, err = st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCompleted {
+		t.Fatalf("status = %s, want completed (error: %s)", got.Status, got.Error)
+	}
+	if string(got.Output) != `{"approved":true}` {
+		t.Fatalf("output = %s", got.Output)
+	}
+}
+
+func TestSagaCompensatesInReverse(t *testing.T) {
+	t.Parallel()
+
+	noop := func(context.Context, sdk.ActivityInput) (any, error) { return nil, nil }
+	eng, st := newTestEngineWith(t, func(reg *engine.Registry) {
+		for _, name := range []string{"forward-a", "forward-b", "undo-a", "undo-b"} {
+			if err := reg.RegisterActivity(name, noop); err != nil {
+				t.Fatalf("register activity %s: %v", name, err)
+			}
+		}
+		if err := reg.RegisterWorkflow("saga", 1, func(ctx *sdk.Context, _ json.RawMessage) (result any, err error) {
+			saga := sdk.NewSaga(ctx)
+			defer func() { err = saga.Compensate(err) }()
+
+			if err = ctx.Activity("forward-a", nil).Get(nil); err != nil {
+				return nil, err
+			}
+			saga.OnRollback(func() error { return ctx.Activity("undo-a", nil).Get(nil) })
+
+			if err = ctx.Activity("forward-b", nil).Get(nil); err != nil {
+				return nil, err
+			}
+			saga.OnRollback(func() error { return ctx.Activity("undo-b", nil).Get(nil) })
+
+			return nil, errors.New("boom")
+		}); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "saga", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	drainTasks(t, eng, st)
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusFailed {
+		t.Fatalf("status = %s, want failed", got.Status)
+	}
+
+	events, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	var scheduled []string
+	compensation := map[string]bool{}
+	for _, ev := range events {
+		if ev.Type != domain.EventActivityScheduled {
+			continue
+		}
+		p, err := domain.DecodePayload[domain.ActivityScheduled](ev)
+		if err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		scheduled = append(scheduled, p.Name)
+		compensation[p.Name] = p.Compensation
+	}
+	if want := []string{"forward-a", "forward-b", "undo-b", "undo-a"}; !slices.Equal(scheduled, want) {
+		t.Fatalf("activity order = %v, want %v", scheduled, want)
+	}
+	if compensation["forward-a"] || compensation["forward-b"] {
+		t.Fatal("forward steps must not be tagged as compensation")
+	}
+	if !compensation["undo-a"] || !compensation["undo-b"] {
+		t.Fatal("undo steps must be tagged as compensation")
 	}
 }
 

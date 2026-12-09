@@ -26,12 +26,20 @@ type blocked struct{}
 
 // activityRecord is the history of one activity call, rebuilt from events.
 type activityRecord struct {
-	name      string
-	scheduled bool
-	done      bool
-	failed    bool
-	result    json.RawMessage
-	err       string
+	name         string
+	scheduled    bool
+	done         bool
+	failed       bool
+	compensation bool
+	result       json.RawMessage
+	err          string
+}
+
+// timerRecord is the history of one durable sleep.
+type timerRecord struct {
+	duration time.Duration
+	fired    bool
+	firedAt  time.Time
 }
 
 // replay is a deterministic view of one execution's history. It
@@ -40,15 +48,19 @@ type activityRecord struct {
 type replay struct {
 	execution   domain.Execution
 	startedAt   time.Time
+	logicalNow  time.Time
 	records     []activityRecord
+	timers      []timerRecord
+	signals     map[string][]json.RawMessage
 	next        int // index of the next activity call
+	nextTimer   int // index of the next timer call
 	commands    []command
 	rand        *rand.Rand
 	uuidCounter uint64
 }
 
 func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
-	r := &replay{execution: exec}
+	r := &replay{execution: exec, signals: make(map[string][]json.RawMessage)}
 	for _, e := range history {
 		switch e.Type {
 		case domain.EventExecutionStarted:
@@ -63,7 +75,9 @@ func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
 			if err != nil {
 				return nil, err
 			}
-			r.records = append(r.records, activityRecord{name: p.Name, scheduled: true})
+			r.records = append(r.records, activityRecord{
+				name: p.Name, scheduled: true, compensation: p.Compensation,
+			})
 
 		case domain.EventActivityCompleted:
 			p, err := domain.DecodePayload[domain.ActivityCompleted](e)
@@ -88,12 +102,39 @@ func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
 			}
 			rec.failed = true
 			rec.err = p.Error
+
+		case domain.EventTimerStarted:
+			p, err := domain.DecodePayload[domain.TimerStarted](e)
+			if err != nil {
+				return nil, err
+			}
+			r.timers = append(r.timers, timerRecord{duration: time.Duration(p.DurationNs)})
+
+		case domain.EventTimerFired:
+			p, err := domain.DecodePayload[domain.TimerFired](e)
+			if err != nil {
+				return nil, err
+			}
+			if len(r.timers) == 0 || r.timers[len(r.timers)-1].fired {
+				return nil, fmt.Errorf("%w: timer fired without a pending timer", domain.ErrCorruptHistory)
+			}
+			rec := &r.timers[len(r.timers)-1]
+			rec.fired = true
+			rec.firedAt = p.FiredAt
+
+		case domain.EventSignalReceived:
+			p, err := domain.DecodePayload[domain.SignalReceived](e)
+			if err != nil {
+				return nil, err
+			}
+			r.signals[p.Name] = append(r.signals[p.Name], p.Payload)
 		}
 	}
 
 	if r.startedAt.IsZero() {
 		r.startedAt = exec.CreatedAt
 	}
+	r.logicalNow = r.startedAt
 	seed := sha256.Sum256(exec.ID[:])
 	r.rand = rand.New(rand.NewSource(int64(binary.BigEndian.Uint64(seed[:8]))))
 	return r, nil
@@ -111,9 +152,9 @@ func (r *replay) lastOpenRecord(name string) (*activityRecord, error) {
 	return rec, nil
 }
 
-// Now returns the recorded start time. It never reads the wall clock, so
-// replay is identical no matter when it runs.
-func (r *replay) Now() time.Time { return r.startedAt }
+// Now returns the logical workflow clock: the recorded start time advanced
+// by every fired timer consumed so far. It is identical on every replay.
+func (r *replay) Now() time.Time { return r.logicalNow }
 
 // Rand returns the deterministic random source.
 func (r *replay) Rand() *rand.Rand { return r.rand }
@@ -129,7 +170,7 @@ func (r *replay) NewUUID() uuid.UUID {
 // Activity returns the recorded result for this call, or records a new
 // schedule decision and blocks. It panics with blocked when the workflow
 // must wait for a side effect.
-func (r *replay) Activity(name string, input json.RawMessage) (json.RawMessage, error) {
+func (r *replay) Activity(name string, input json.RawMessage, compensation bool) (json.RawMessage, error) {
 	idx := r.next
 	r.next++
 
@@ -138,6 +179,7 @@ func (r *replay) Activity(name string, input json.RawMessage) (json.RawMessage, 
 			name:           name,
 			input:          input,
 			idempotencyKey: idempotencyKey(r.execution.ID, idx, name),
+			compensation:   compensation,
 		})
 		panic(blocked{})
 	}
@@ -147,6 +189,9 @@ func (r *replay) Activity(name string, input json.RawMessage) (json.RawMessage, 
 		return nil, fmt.Errorf("%w: activity #%d is %q in history but %q in workflow",
 			ErrNonDeterministic, idx, rec.name, name)
 	}
+	if rec.compensation != compensation {
+		return nil, fmt.Errorf("%w: activity #%d compensation flag changed", ErrNonDeterministic, idx)
+	}
 	switch {
 	case rec.failed:
 		return nil, errors.New(rec.err)
@@ -155,6 +200,42 @@ func (r *replay) Activity(name string, input json.RawMessage) (json.RawMessage, 
 	default: // scheduled, still running
 		panic(blocked{})
 	}
+}
+
+// Sleep returns immediately for a fired timer, blocks for a pending one,
+// and records a new timer decision when none exists yet.
+func (r *replay) Sleep(d time.Duration) error {
+	idx := r.nextTimer
+	r.nextTimer++
+
+	if idx < len(r.timers) {
+		rec := r.timers[idx]
+		if rec.duration != d {
+			return fmt.Errorf("%w: timer #%d is %s in history but %s in workflow",
+				ErrNonDeterministic, idx, rec.duration, d)
+		}
+		if !rec.fired {
+			panic(blocked{})
+		}
+		if rec.firedAt.After(r.logicalNow) {
+			r.logicalNow = rec.firedAt
+		}
+		return nil
+	}
+
+	r.commands = append(r.commands, startTimer{duration: d, index: idx})
+	panic(blocked{})
+}
+
+// Signal consumes the next queued payload for name, or blocks until one
+// arrives. Signals sent early are queued in history and consumed in order.
+func (r *replay) Signal(name string) (json.RawMessage, error) {
+	queue := r.signals[name]
+	if len(queue) == 0 {
+		panic(blocked{})
+	}
+	r.signals[name] = queue[1:]
+	return queue[0], nil
 }
 
 // idempotencyKey is stable across retries and replays of the same

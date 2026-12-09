@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/develoFavour/relay/examples/hello"
+	"github.com/develoFavour/relay/examples/travel"
 	"github.com/develoFavour/relay/internal/api"
 	"github.com/develoFavour/relay/internal/config"
 	"github.com/develoFavour/relay/internal/engine"
@@ -55,6 +56,9 @@ func run() error {
 	st := postgres.New(db)
 	registry := engine.NewRegistry()
 	if err := hello.Register(registry); err != nil {
+		return fmt.Errorf("register example workflows: %w", err)
+	}
+	if err := travel.Register(registry); err != nil {
 		return fmt.Errorf("register example workflows: %w", err)
 	}
 	eng := engine.New(st, registry, log, engine.Config{ActivityTimeout: cfg.ActivityTimeout})

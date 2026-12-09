@@ -71,6 +71,61 @@ func TestPoolCompletesWorkflow(t *testing.T) {
 	t.Fatal("execution did not complete within the deadline")
 }
 
+// TestPoolRunsDurableTimer proves the timer loop: a workflow sleeping past
+// its scheduled wake-up resumes and completes.
+func TestPoolRunsDurableTimer(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := reg.RegisterWorkflow("sleepy", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+		if err := ctx.Sleep(20 * time.Millisecond); err != nil {
+			return nil, err
+		}
+		return "woke up", nil
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.New(st, reg, log, engine.Config{})
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "timer-worker",
+		Concurrency:  1,
+		Lease:        5 * time.Second,
+		PollInterval: 5 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "sleepy", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := st.GetExecution(ctx, exec.ID)
+		if err != nil {
+			t.Fatalf("get execution: %v", err)
+		}
+		if got.Status == domain.StatusCompleted {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("execution did not complete within the deadline")
+}
+
 // TestHeartbeatKeepsLongActivityLeased proves that a task running longer
 // than its lease is not requeued (and re-executed) while heartbeats renew
 // the lease. Without heartbeats the reaper reclaims it and a second worker

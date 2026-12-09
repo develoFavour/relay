@@ -16,6 +16,9 @@ const (
 	EventActivityScheduled EventType = "ActivityScheduled"
 	EventActivityCompleted EventType = "ActivityCompleted"
 	EventActivityFailed    EventType = "ActivityFailed"
+	EventTimerStarted      EventType = "TimerStarted"
+	EventTimerFired        EventType = "TimerFired"
+	EventSignalReceived    EventType = "SignalReceived"
 	EventWorkflowCompleted EventType = "WorkflowCompleted"
 	EventWorkflowFailed    EventType = "WorkflowFailed"
 	EventWorkflowCancelled EventType = "WorkflowCancelled"
@@ -44,6 +47,8 @@ type ActivityScheduled struct {
 	Name           string          `json:"name"`
 	Input          json.RawMessage `json:"input"`
 	IdempotencyKey string          `json:"idempotencyKey"`
+	// Compensation marks undo steps run by a saga rollback.
+	Compensation bool `json:"compensation,omitempty"`
 }
 
 // ActivityCompleted records the durable result of a side effect.
@@ -56,6 +61,23 @@ type ActivityCompleted struct {
 type ActivityFailed struct {
 	Name  string `json:"name"`
 	Error string `json:"error"`
+}
+
+// TimerStarted records a durable sleep.
+type TimerStarted struct {
+	DurationNs int64     `json:"durationNs"`
+	FireAt     time.Time `json:"fireAt"`
+}
+
+// TimerFired records that a durable sleep elapsed.
+type TimerFired struct {
+	FiredAt time.Time `json:"firedAt"`
+}
+
+// SignalReceived records an external event delivered to a workflow.
+type SignalReceived struct {
+	Name    string          `json:"name"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // WorkflowCompleted records the final result of a workflow.

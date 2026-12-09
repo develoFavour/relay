@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /api/v1/executions/{id}", s.handleGet)
 	mux.HandleFunc("GET /api/v1/executions/{id}/events", s.handleEvents)
 	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("POST /api/v1/executions/{id}/signals/{name}", s.handleSignal)
 	return s.withMiddleware(mux)
 }
 
@@ -157,6 +159,35 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, toExecutionResponse(exec))
+}
+
+func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	payload, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "read body: "+err.Error())
+		return
+	}
+	payload = bytes.TrimSpace(payload)
+	if len(payload) == 0 {
+		payload = []byte("null")
+	}
+	if !json.Valid(payload) {
+		writeError(w, http.StatusBadRequest, "invalid_body", "signal payload must be valid JSON")
+		return
+	}
+
+	if err := s.engine.Signal(r.Context(), id, name, payload); err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	writeData(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
 func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {

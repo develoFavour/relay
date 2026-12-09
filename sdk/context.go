@@ -5,6 +5,7 @@ package sdk
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -21,15 +22,20 @@ type Executor interface {
 	// NewUUID returns a deterministic UUID for this replay position.
 	NewUUID() uuid.UUID
 	// Activity schedules a side effect, or returns its recorded result
-	// when replaying history.
-	Activity(name string, input json.RawMessage) (json.RawMessage, error)
+	// when replaying history. compensation marks saga undo steps.
+	Activity(name string, input json.RawMessage, compensation bool) (json.RawMessage, error)
+	// Sleep durably pauses the workflow for d.
+	Sleep(d time.Duration) error
+	// Signal waits for a named external signal and returns its payload.
+	Signal(name string) (json.RawMessage, error)
 }
 
 // Context is handed to a workflow on every (re)play. It is the only
 // engine surface a workflow should depend on, which keeps workflow code
 // deterministic and testable.
 type Context struct {
-	exec Executor
+	exec         Executor
+	compensating bool
 }
 
 // NewContext wraps an Executor for a workflow run.
@@ -55,6 +61,22 @@ func (c *Context) Activity(name string, input any) *ActivityFuture {
 		f.err = err
 		return f
 	}
-	f.result, f.err = c.exec.Activity(name, payload)
+	f.result, f.err = c.exec.Activity(name, payload, c.compensating)
 	return f
+}
+
+// Sleep durably pauses the workflow. The wait survives restarts because it
+// is recorded as an event and scheduled as a delayed task.
+func (c *Context) Sleep(d time.Duration) error {
+	if d < 0 {
+		return fmt.Errorf("sleep duration must not be negative: %s", d)
+	}
+	return c.exec.Sleep(d)
+}
+
+// WaitForSignal returns a future for a named external signal. A signal sent
+// before the workflow waits is not lost: it is consumed when reached.
+func (c *Context) WaitForSignal(name string) *SignalFuture {
+	payload, err := c.exec.Signal(name)
+	return &SignalFuture{name: name, payload: payload, err: err}
 }

@@ -15,6 +15,8 @@ const (
 	TaskWorkflow TaskKind = "workflow"
 	// TaskActivity is a side-effect execution task.
 	TaskActivity TaskKind = "activity"
+	// TaskTimer is a delayed task that fires a durable timer.
+	TaskTimer TaskKind = "timer"
 )
 
 // TaskStatus is the queue lifecycle of a task.

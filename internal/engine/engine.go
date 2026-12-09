@@ -223,6 +223,45 @@ func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, reason string) error 
 	return fmt.Errorf("cancel execution: %w", domain.ErrConcurrentUpdate)
 }
 
+// ProcessTimerTask fires a durable timer and wakes its workflow.
+// The timer task's idempotency key makes a duplicate fire a no-op.
+func (e *Engine) ProcessTimerTask(ctx context.Context, task domain.Task) error {
+	payload, err := domain.EncodePayload(domain.TimerFired{FiredAt: e.cfg.Clock().UTC()})
+	if err != nil {
+		return err
+	}
+	return e.appendFact(ctx, task.ExecutionID, domain.EventTimerFired, payload, task.IdempotencyKey)
+}
+
+// Signal delivers an external event to a workflow. The signal is recorded
+// in history even if the workflow is not waiting yet, so it is never lost;
+// a workflow task re-runs the workflow to consume it.
+func (e *Engine) Signal(ctx context.Context, id uuid.UUID, name string, payload json.RawMessage) error {
+	if name == "" {
+		return fmt.Errorf("%w: signal name is required", domain.ErrInvalid)
+	}
+	if len(payload) == 0 {
+		payload = json.RawMessage("null")
+	}
+	if !json.Valid(payload) {
+		return fmt.Errorf("%w: signal payload must be valid JSON", domain.ErrInvalid)
+	}
+
+	exec, err := e.store.GetExecution(ctx, id)
+	if err != nil {
+		return err
+	}
+	if exec.Status.Terminal() {
+		return fmt.Errorf("%w: execution is already %s", domain.ErrInvalid, exec.Status)
+	}
+
+	eventPayload, err := domain.EncodePayload(domain.SignalReceived{Name: name, Payload: payload})
+	if err != nil {
+		return err
+	}
+	return e.appendFact(ctx, id, domain.EventSignalReceived, eventPayload, "")
+}
+
 // FailExecution records a terminal failure for an execution.
 func (e *Engine) FailExecution(ctx context.Context, id uuid.UUID, cause error) error {
 	exec, err := e.store.GetExecution(ctx, id)
@@ -269,6 +308,7 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 		case scheduleActivity:
 			payload, err := domain.EncodePayload(domain.ActivityScheduled{
 				Name: c.name, Input: c.input, IdempotencyKey: c.idempotencyKey,
+				Compensation: c.compensation,
 			})
 			if err != nil {
 				return err
@@ -294,9 +334,37 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 				IdempotencyKey: c.idempotencyKey,
 				CreatedAt:      now,
 			})
-			if proj == nil {
+			switch {
+			case c.compensation:
+				proj = &store.ExecutionProjection{Status: domain.StatusCompensating}
+			case proj == nil:
 				proj = &store.ExecutionProjection{Status: domain.StatusRunning}
 			}
+
+		case startTimer:
+			fireAt := now.Add(c.duration)
+			payload, err := domain.EncodePayload(domain.TimerStarted{
+				DurationNs: int64(c.duration), FireAt: fireAt,
+			})
+			if err != nil {
+				return err
+			}
+			events = append(events, domain.Event{
+				ExecutionID: exec.ID, Type: domain.EventTimerStarted, Payload: payload, CreatedAt: now,
+			})
+			// A timer is just a delayed task: it inherits leases, the
+			// reaper, and retries from the queue.
+			tasks = append(tasks, domain.Task{
+				ID:             uuid.New(),
+				ExecutionID:    exec.ID,
+				Kind:           domain.TaskTimer,
+				Status:         domain.TaskPending,
+				VisibleAt:      fireAt,
+				MaxAttempts:    e.cfg.MaxAttempts,
+				IdempotencyKey: fmt.Sprintf("timer:%s:%d", exec.ID, c.index),
+				CreatedAt:      now,
+			})
+			proj = &store.ExecutionProjection{Status: domain.StatusWaiting}
 
 		case completeWorkflow:
 			payload, err := domain.EncodePayload(domain.WorkflowCompleted{Result: c.result})

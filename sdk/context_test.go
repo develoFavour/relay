@@ -11,15 +11,24 @@ import (
 
 // fakeExecutor is a minimal Executor for SDK-level tests.
 type fakeExecutor struct {
-	activities []string
-	result     json.RawMessage
+	activities   []string
+	compensation []bool
+	result       json.RawMessage
+	signal       json.RawMessage
+	slept        []time.Duration
 }
 
 func (f *fakeExecutor) Now() time.Time     { return time.Unix(0, 0).UTC() }
 func (f *fakeExecutor) Rand() *rand.Rand   { return rand.New(rand.NewSource(1)) }
 func (f *fakeExecutor) NewUUID() uuid.UUID { return uuid.Nil }
-func (f *fakeExecutor) Activity(name string, input json.RawMessage) (json.RawMessage, error) {
+func (f *fakeExecutor) Sleep(d time.Duration) error {
+	f.slept = append(f.slept, d)
+	return nil
+}
+func (f *fakeExecutor) Signal(string) (json.RawMessage, error) { return f.signal, nil }
+func (f *fakeExecutor) Activity(name string, _ json.RawMessage, compensation bool) (json.RawMessage, error) {
 	f.activities = append(f.activities, name)
+	f.compensation = append(f.compensation, compensation)
 	return f.result, nil
 }
 
@@ -49,6 +58,30 @@ func TestContextActivityNilResult(t *testing.T) {
 	ctx := NewContext(&fakeExecutor{})
 	if err := ctx.Activity("noop", nil).Get(nil); err != nil {
 		t.Fatalf("Get: %v", err)
+	}
+}
+
+func TestContextSleepRejectsNegativeDuration(t *testing.T) {
+	t.Parallel()
+
+	ctx := NewContext(&fakeExecutor{})
+	if err := ctx.Sleep(-time.Second); err == nil {
+		t.Fatal("expected an error for a negative duration")
+	}
+}
+
+func TestContextWaitForSignalDecodes(t *testing.T) {
+	t.Parallel()
+
+	ctx := NewContext(&fakeExecutor{signal: json.RawMessage(`{"approved":true}`)})
+	var out struct {
+		Approved bool `json:"approved"`
+	}
+	if err := ctx.WaitForSignal("approval").Get(&out); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !out.Approved {
+		t.Fatal("approved = false, want true")
 	}
 }
 

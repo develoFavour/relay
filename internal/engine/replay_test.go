@@ -166,6 +166,94 @@ func TestReplayDetectsNonDeterminism(t *testing.T) {
 	}
 }
 
+func TestReplayTimersAndSignals(t *testing.T) {
+	t.Parallel()
+
+	exec := domain.Execution{
+		ID:        uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+		CreatedAt: replayBase,
+	}
+	fireAt := replayBase.Add(time.Hour)
+	history := []domain.Event{
+		{
+			ExecutionID: exec.ID, Seq: 1, Type: domain.EventExecutionStarted,
+			Payload: mustPayload(t, domain.ExecutionStarted{Workflow: "wf", Version: 1, StartedAt: replayBase}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 2, Type: domain.EventActivityScheduled,
+			Payload: mustPayload(t, domain.ActivityScheduled{Name: "first"}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 3, Type: domain.EventActivityCompleted,
+			Payload: mustPayload(t, domain.ActivityCompleted{Name: "first", Result: json.RawMessage(`1`)}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 4, Type: domain.EventTimerStarted,
+			Payload: mustPayload(t, domain.TimerStarted{DurationNs: int64(time.Hour), FireAt: fireAt}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 5, Type: domain.EventTimerFired,
+			Payload: mustPayload(t, domain.TimerFired{FiredAt: fireAt}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 6, Type: domain.EventSignalReceived,
+			Payload: mustPayload(t, domain.SignalReceived{Name: "approval", Payload: json.RawMessage(`{"ok":true}`)}),
+		},
+	}
+
+	workflow := func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+		var n int
+		if err := ctx.Activity("first", nil).Get(&n); err != nil {
+			return nil, err
+		}
+		if err := ctx.Sleep(time.Hour); err != nil {
+			return nil, err
+		}
+		var approval map[string]bool
+		if err := ctx.WaitForSignal("approval").Get(&approval); err != nil {
+			return nil, err
+		}
+		return map[string]any{"n": n, "ok": approval["ok"], "now": ctx.Now()}, nil
+	}
+
+	run := func(history []domain.Event) []command {
+		r, err := newReplay(exec, history)
+		if err != nil {
+			t.Fatalf("newReplay: %v", err)
+		}
+		return runWorkflow(workflow, r, nil)
+	}
+
+	first, second := run(history), run(history)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("replay differs between runs:\n first: %+v\nsecond: %+v", first, second)
+	}
+
+	// The logical clock advanced to the recorded fire time.
+	done, ok := first[0].(completeWorkflow)
+	if !ok {
+		t.Fatalf("command = %T, want completeWorkflow", first[0])
+	}
+	var out struct {
+		Now time.Time `json:"now"`
+	}
+	if err := json.Unmarshal(done.result, &out); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if !out.Now.Equal(fireAt) {
+		t.Fatalf("logical now = %v, want %v", out.Now, fireAt)
+	}
+
+	// A started-but-unfired timer blocks without producing commands.
+	r, err := newReplay(exec, history[:4])
+	if err != nil {
+		t.Fatalf("newReplay: %v", err)
+	}
+	if cmds := runWorkflow(workflow, r, nil); len(cmds) != 0 {
+		t.Fatalf("pending timer produced commands: %+v", cmds)
+	}
+}
+
 func TestReplayRejectsCorruptHistory(t *testing.T) {
 	t.Parallel()
 

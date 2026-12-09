@@ -163,6 +163,46 @@ func TestCancelExecution(t *testing.T) {
 	}
 }
 
+func TestSignalExecution(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodPost, "/api/v1/executions", `{"workflow":"hello","version":1}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var started struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode start response: %v", err)
+	}
+	path := "/api/v1/executions/" + started.Data.ID + "/signals/approval"
+
+	rec = serve(t, h, http.MethodPost, path, `{"approved":true}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("signal status = %d, body = %s", rec.Code, rec.Body)
+	}
+	rec = serve(t, h, http.MethodGet, "/api/v1/executions/"+started.Data.ID+"/events", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SignalReceived") {
+		t.Fatalf("events = %d %s, want SignalReceived", rec.Code, rec.Body)
+	}
+
+	// Invalid JSON payloads are rejected.
+	rec = serve(t, h, http.MethodPost, path, `not-json`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid signal status = %d, want 400", rec.Code)
+	}
+
+	// Unknown executions are 404.
+	rec = serve(t, h, http.MethodPost, "/api/v1/executions/99999999-9999-9999-9999-999999999999/signals/x", `{}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown execution status = %d, want 404", rec.Code)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	t.Parallel()
 
