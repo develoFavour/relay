@@ -166,6 +166,38 @@ func TestAppendIsOptimistic(t *testing.T) {
 	}
 }
 
+func TestExtendLease(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	now := time.Now().UTC()
+	task := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskWorkflow,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, exec, events, []domain.Task{task}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// Claim with a lease that expires immediately, then extend it.
+	claimed, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w1", time.Millisecond)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim: %v, %v", claimed, err)
+	}
+	ok, err := st.ExtendLease(ctx, claimed.ID, "w1", time.Hour)
+	if err != nil || !ok {
+		t.Fatalf("extend = %v, %v; want true", ok, err)
+	}
+	if n, err := st.RequeueExpired(ctx); err != nil || n != 0 {
+		t.Fatalf("requeued %d, %v; want 0 (lease was extended)", n, err)
+	}
+
+	// Only the leasing worker can extend.
+	if ok, err := st.ExtendLease(ctx, claimed.ID, "someone-else", time.Hour); err != nil || ok {
+		t.Fatalf("extend by other worker = %v, %v; want false", ok, err)
+	}
+}
+
 func TestRequeueExpiredLease(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

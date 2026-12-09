@@ -13,6 +13,7 @@ import (
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store"
+	"github.com/google/uuid"
 )
 
 // Config tunes a worker pool.
@@ -85,16 +86,7 @@ func (p *Pool) loop(ctx context.Context, kind domain.TaskKind) {
 }
 
 func (p *Pool) handle(ctx context.Context, task domain.Task) {
-	var err error
-	switch task.Kind {
-	case domain.TaskWorkflow:
-		err = p.engine.ProcessWorkflowTask(ctx, task)
-	case domain.TaskActivity:
-		err = p.engine.ProcessActivityTask(ctx, task)
-	default:
-		err = fmt.Errorf("unknown task kind %q", task.Kind)
-	}
-
+	err := p.runTask(ctx, task)
 	if err != nil {
 		final := task.Attempt >= task.MaxAttempts
 		if final {
@@ -108,6 +100,56 @@ func (p *Pool) handle(ctx context.Context, task domain.Task) {
 	}
 	if err := p.store.CompleteTask(ctx, task.ID); err != nil {
 		p.log.Error("complete task", "task", task.ID, "error", err)
+	}
+}
+
+// runTask executes one task while a heartbeat keeps its lease alive.
+func (p *Pool) runTask(ctx context.Context, task domain.Task) error {
+	stop := p.heartbeat(ctx, task.ID)
+	defer stop()
+
+	switch task.Kind {
+	case domain.TaskWorkflow:
+		return p.engine.ProcessWorkflowTask(ctx, task)
+	case domain.TaskActivity:
+		return p.engine.ProcessActivityTask(ctx, task)
+	default:
+		return fmt.Errorf("unknown task kind %q", task.Kind)
+	}
+}
+
+// heartbeat renews the task lease until the returned stop function is
+// called. If the lease is lost (e.g. the task was requeued after a stall),
+// it stops renewing and logs it; results are still recorded safely.
+func (p *Pool) heartbeat(ctx context.Context, taskID uuid.UUID) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(p.cfg.Lease / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				ok, err := p.store.ExtendLease(ctx, taskID, p.cfg.WorkerID, p.cfg.Lease)
+				if err != nil {
+					p.log.Error("extend lease", "task", taskID, "error", err)
+					continue
+				}
+				if !ok {
+					p.log.Warn("lease lost while processing task", "task", taskID)
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		cancel()
+		<-done
 	}
 }
 
@@ -125,8 +167,7 @@ func (p *Pool) failExecution(ctx context.Context, task domain.Task, cause error)
 }
 
 func (p *Pool) release(ctx context.Context, task domain.Task, final bool) {
-	visibleAt := time.Now().Add(backoff(task.Attempt))
-	if err := p.store.ReleaseTask(ctx, task.ID, visibleAt, final); err != nil {
+	if err := p.store.ReleaseTask(ctx, task.ID, backoff(task.Attempt), final); err != nil {
 		p.log.Error("release task", "task", task.ID, "error", err)
 	}
 }

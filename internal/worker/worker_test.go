@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store/memory"
 	"github.com/develoFavour/relay/internal/worker"
+	"github.com/develoFavour/relay/sdk"
 )
 
 // TestPoolCompletesWorkflow runs the real worker loops against the
@@ -65,6 +67,78 @@ func TestPoolCompletesWorkflow(t *testing.T) {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("execution did not complete within the deadline")
+}
+
+// TestHeartbeatKeepsLongActivityLeased proves that a task running longer
+// than its lease is not requeued (and re-executed) while heartbeats renew
+// the lease. Without heartbeats the reaper reclaims it and a second worker
+// runs the activity concurrently.
+func TestHeartbeatKeepsLongActivityLeased(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	var runs atomic.Int32
+
+	if err := reg.RegisterWorkflow("slow", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+		return nil, ctx.Activity("slow.work", nil).Get(nil)
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+	if err := reg.RegisterActivity("slow.work", func(ctx context.Context, _ sdk.ActivityInput) (any, error) {
+		runs.Add(1)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(800 * time.Millisecond):
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("register activity: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.New(st, reg, log, engine.Config{})
+
+	// The activity outlives the lease; the reaper ticks every lease/2.
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "hb-worker",
+		Concurrency:  2,
+		Lease:        300 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "slow", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := st.GetExecution(ctx, exec.ID)
+		if err != nil {
+			t.Fatalf("get execution: %v", err)
+		}
+		if got.Status == domain.StatusCompleted {
+			if n := runs.Load(); n != 1 {
+				t.Fatalf("activity ran %d times, want 1 (lease was not kept alive)", n)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("execution did not complete within the deadline")
 }

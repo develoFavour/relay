@@ -26,14 +26,14 @@ func (s *Store) ClaimTask(ctx context.Context, kind domain.TaskKind, workerID st
 		update tasks t
 		set status = 'leased',
 		    locked_by = $2,
-		    locked_until = $3,
+		    locked_until = now() + ($3 * interval '1 microsecond'),
 		    attempt = t.attempt + 1
 		from ready
 		where t.id = ready.id
 		returning t.id, t.execution_id, t.kind, t.name, t.payload, t.status,
 		          t.visible_at, t.locked_by, t.locked_until, t.attempt,
 		          t.max_attempts, t.idempotency_key, t.created_at`,
-		string(kind), workerID, time.Now().Add(lease))
+		string(kind), workerID, lease.Microseconds())
 
 	task, err := scanTask(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -45,6 +45,21 @@ func (s *Store) ClaimTask(ctx context.Context, kind domain.TaskKind, workerID st
 	return task, nil
 }
 
+// ExtendLease renews a lease if the task is still leased by workerID.
+// The deadline is computed by the database clock, so it is immune to
+// app/db clock skew.
+func (s *Store) ExtendLease(ctx context.Context, id uuid.UUID, workerID string, lease time.Duration) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		update tasks
+		set locked_until = now() + ($3 * interval '1 microsecond')
+		where id = $1 and status = 'leased' and locked_by = $2`,
+		id, workerID, lease.Microseconds())
+	if err != nil {
+		return false, fmt.Errorf("extend lease: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // CompleteTask marks a leased task done.
 func (s *Store) CompleteTask(ctx context.Context, id uuid.UUID) error {
 	if _, err := s.pool.Exec(ctx, `update tasks set status = 'done' where id = $1`, id); err != nil {
@@ -54,16 +69,18 @@ func (s *Store) CompleteTask(ctx context.Context, id uuid.UUID) error {
 }
 
 // ReleaseTask returns a leased task to the queue, or marks it failed when
-// final is set.
-func (s *Store) ReleaseTask(ctx context.Context, id uuid.UUID, visibleAt time.Time, final bool) error {
+// final is set. Retry visibility is computed from the database clock.
+func (s *Store) ReleaseTask(ctx context.Context, id uuid.UUID, retryAfter time.Duration, final bool) error {
 	status := domain.TaskPending
 	if final {
 		status = domain.TaskFailed
 	}
 	if _, err := s.pool.Exec(ctx, `
 		update tasks
-		set status = $2, visible_at = $3, locked_by = null, locked_until = null
-		where id = $1`, id, string(status), visibleAt,
+		set status = $2,
+		    visible_at = now() + ($3 * interval '1 microsecond'),
+		    locked_by = null, locked_until = null
+		where id = $1`, id, string(status), retryAfter.Microseconds(),
 	); err != nil {
 		return fmt.Errorf("release task: %w", err)
 	}

@@ -31,11 +31,14 @@ type Store interface {
 
 	// ClaimTask leases the oldest ready task of kind, or returns nil.
 	ClaimTask(ctx context.Context, kind domain.TaskKind, workerID string, lease time.Duration) (*domain.Task, error)
+	// ExtendLease renews a lease if the task is still leased by workerID.
+	// It returns false when the lease was lost (expired and requeued).
+	ExtendLease(ctx context.Context, id uuid.UUID, workerID string, lease time.Duration) (bool, error)
 	// CompleteTask marks a leased task done.
 	CompleteTask(ctx context.Context, id uuid.UUID) error
-	// ReleaseTask returns a leased task to the queue (or fails it) with
-	// the given visibility time.
-	ReleaseTask(ctx context.Context, id uuid.UUID, visibleAt time.Time, final bool) error
+	// ReleaseTask returns a leased task to the queue (or fails it) and
+	// keeps it invisible for retryAfter.
+	ReleaseTask(ctx context.Context, id uuid.UUID, retryAfter time.Duration, final bool) error
 	// RequeueExpired returns leased tasks whose lease expired to the queue.
 	RequeueExpired(ctx context.Context) (int64, error)
 

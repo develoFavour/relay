@@ -154,6 +154,19 @@ func (s *Store) ClaimTask(_ context.Context, kind domain.TaskKind, workerID stri
 	return best, nil
 }
 
+func (s *Store) ExtendLease(_ context.Context, id uuid.UUID, workerID string, lease time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.tasks[id]
+	if !ok || t.Status != domain.TaskLeased || t.LockedBy != workerID {
+		return false, nil
+	}
+	t.LockedUntil = time.Now().Add(lease)
+	s.tasks[id] = t
+	return true, nil
+}
+
 func (s *Store) CompleteTask(_ context.Context, id uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,7 +180,7 @@ func (s *Store) CompleteTask(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (s *Store) ReleaseTask(_ context.Context, id uuid.UUID, visibleAt time.Time, final bool) error {
+func (s *Store) ReleaseTask(_ context.Context, id uuid.UUID, retryAfter time.Duration, final bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -180,7 +193,7 @@ func (s *Store) ReleaseTask(_ context.Context, id uuid.UUID, visibleAt time.Time
 	} else {
 		t.Status = domain.TaskPending
 	}
-	t.VisibleAt = visibleAt
+	t.VisibleAt = time.Now().Add(retryAfter)
 	t.LockedBy = ""
 	t.LockedUntil = time.Time{}
 	s.tasks[id] = t
