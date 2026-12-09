@@ -85,6 +85,24 @@ func TestContextWaitForSignalDecodes(t *testing.T) {
 	}
 }
 
+func TestDecode(t *testing.T) {
+	t.Parallel()
+
+	type request struct {
+		Name string `json:"name"`
+	}
+	got, err := Decode[request](json.RawMessage(`{"name":"x"}`))
+	if err != nil || got.Name != "x" {
+		t.Fatalf("Decode = %+v, %v", got, err)
+	}
+	if empty, err := Decode[request](nil); err != nil || empty.Name != "" {
+		t.Fatalf("Decode(nil) = %+v, %v", empty, err)
+	}
+	if _, err := Decode[request](json.RawMessage(`{`)); err == nil {
+		t.Fatal("expected an error for invalid JSON")
+	}
+}
+
 func TestMarshalInput(t *testing.T) {
 	t.Parallel()
 

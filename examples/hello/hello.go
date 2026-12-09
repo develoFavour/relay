@@ -32,11 +32,9 @@ type Greeting struct {
 
 // Workflow asks the greet activity to build a message.
 func Workflow(ctx *sdk.Context, input json.RawMessage) (any, error) {
-	var req Request
-	if len(input) > 0 {
-		if err := json.Unmarshal(input, &req); err != nil {
-			return nil, fmt.Errorf("decode workflow input: %w", err)
-		}
+	req, err := sdk.Decode[Request](input)
+	if err != nil {
+		return nil, err
 	}
 	if req.Name == "" {
 		req.Name = "world"

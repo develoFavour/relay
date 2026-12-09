@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/develoFavour/relay/internal/engine"
@@ -61,11 +60,9 @@ type Result struct {
 // Workflow books a trip. Send the "approval" signal with
 // {"approved": true} to continue past the review gate.
 func Workflow(ctx *sdk.Context, input json.RawMessage) (result any, err error) {
-	var req Request
-	if len(input) > 0 {
-		if err := json.Unmarshal(input, &req); err != nil {
-			return nil, fmt.Errorf("decode input: %w", err)
-		}
+	req, err := sdk.Decode[Request](input)
+	if err != nil {
+		return nil, err
 	}
 	if req.Traveler == "" {
 		req.Traveler = "anonymous"
