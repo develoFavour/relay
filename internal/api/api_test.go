@@ -1,0 +1,139 @@
+package api_test
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/develoFavour/relay/examples/hello"
+	"github.com/develoFavour/relay/internal/api"
+	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/store/memory"
+)
+
+func newHandler(t *testing.T) http.Handler {
+	t.Helper()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register example: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return api.New(engine.New(st, reg, log, engine.Config{}), st, log)
+}
+
+func serve(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestStartAndFetchExecution(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodPost, "/api/v1/executions",
+		`{"workflow":"hello","version":1,"input":{"name":"api"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	var started struct {
+		Data struct {
+			ID       string `json:"id"`
+			Workflow string `json:"workflow"`
+			Status   string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode start response: %v", err)
+	}
+	if started.Data.ID == "" || started.Data.Workflow != "hello" {
+		t.Fatalf("unexpected start response: %+v", started.Data)
+	}
+
+	rec = serve(t, h, http.MethodGet, "/api/v1/executions/"+started.Data.ID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var fetched struct {
+		Data struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &fetched); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if fetched.Data.ID != started.Data.ID {
+		t.Fatalf("id mismatch: %s != %s", fetched.Data.ID, started.Data.ID)
+	}
+
+	rec = serve(t, h, http.MethodGet, "/api/v1/executions/"+started.Data.ID+"/events", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var events struct {
+		Data []struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &events); err != nil {
+		t.Fatalf("decode events response: %v", err)
+	}
+	if len(events.Data) != 1 || events.Data[0].Type != "ExecutionStarted" {
+		t.Fatalf("unexpected events: %+v", events.Data)
+	}
+}
+
+func TestStartRejectsBadRequests(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	tests := []struct{ name, body string }{
+		{"invalid json", `{"workflow":`},
+		{"unknown field", `{"workflow":"hello","version":1,"bogus":true}`},
+		{"unregistered workflow", `{"workflow":"nope","version":1}`},
+		{"missing workflow", `{"version":1}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := serve(t, h, http.MethodPost, "/api/v1/executions", tt.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %s)", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestGetUnknownExecution(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodGet, "/api/v1/executions/99999999-9999-9999-9999-999999999999", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestHealth(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodGet, "/api/v1/health", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+}
