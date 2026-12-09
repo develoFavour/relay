@@ -215,6 +215,67 @@ func TestDuplicateActivityResultIsRecordedOnce(t *testing.T) {
 	}
 }
 
+func TestCancelStopsExecution(t *testing.T) {
+	t.Parallel()
+
+	eng, st := newTestEngine(t)
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{
+		Workflow: testWorkflowName, Version: 1, Input: json.RawMessage(`{"name":"relay"}`),
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// Schedule the activity so there is in-flight work to cancel.
+	wfTask, err := st.ClaimTask(ctx, domain.TaskWorkflow, "test", time.Minute)
+	if err != nil || wfTask == nil {
+		t.Fatalf("claim workflow task: %v, %v", wfTask, err)
+	}
+	if err := eng.ProcessWorkflowTask(ctx, *wfTask); err != nil {
+		t.Fatalf("process workflow task: %v", err)
+	}
+	if err := st.CompleteTask(ctx, wfTask.ID); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	actTask, err := st.ClaimTask(ctx, domain.TaskActivity, "test", time.Minute)
+	if err != nil || actTask == nil {
+		t.Fatalf("claim activity task: %v, %v", actTask, err)
+	}
+
+	if err := eng.Cancel(ctx, exec.ID, "user asked"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+
+	// An activity finishing after cancellation must not change the log.
+	if err := eng.ProcessActivityTask(ctx, *actTask); err != nil {
+		t.Fatalf("process activity after cancel: %v", err)
+	}
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", got.Status)
+	}
+
+	events, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	for _, ev := range events {
+		if ev.Type == domain.EventActivityCompleted {
+			t.Fatal("activity completion was recorded after cancellation")
+		}
+	}
+
+	// Cancelling again is a no-op.
+	if err := eng.Cancel(ctx, exec.ID, "again"); err != nil {
+		t.Fatalf("second cancel: %v", err)
+	}
+}
+
 func TestStartValidatesRequest(t *testing.T) {
 	t.Parallel()
 

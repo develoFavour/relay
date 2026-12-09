@@ -18,6 +18,7 @@ const (
 	EventActivityFailed    EventType = "ActivityFailed"
 	EventWorkflowCompleted EventType = "WorkflowCompleted"
 	EventWorkflowFailed    EventType = "WorkflowFailed"
+	EventWorkflowCancelled EventType = "WorkflowCancelled"
 )
 
 // Event is one immutable entry in an execution's history.
@@ -65,6 +66,11 @@ type WorkflowCompleted struct {
 // WorkflowFailed records a workflow that ended in error.
 type WorkflowFailed struct {
 	Error string `json:"error"`
+}
+
+// WorkflowCancelled records that an execution was stopped by request.
+type WorkflowCancelled struct {
+	Reason string `json:"reason"`
 }
 
 // EncodePayload marshals a typed payload for storage on an Event.

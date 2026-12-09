@@ -188,6 +188,41 @@ func (e *Engine) FailActivity(ctx context.Context, task domain.Task, cause error
 	return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, payload.IdempotencyKey, cause)
 }
 
+// Cancel stops an execution by appending a terminal cancellation event.
+// In-flight activity results are ignored once the execution is terminal.
+// Compensation for cancelled runs arrives with saga support.
+func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, reason string) error {
+	const maxRetries = 5
+	for range maxRetries {
+		exec, err := e.store.GetExecution(ctx, id)
+		if err != nil {
+			return err
+		}
+		if exec.Status.Terminal() {
+			return nil // already stopped
+		}
+
+		payload, err := domain.EncodePayload(domain.WorkflowCancelled{Reason: reason})
+		if err != nil {
+			return err
+		}
+		_, err = e.store.AppendEvents(ctx, store.AppendRequest{
+			ExecutionID: id,
+			ExpectedSeq: exec.CurrentSeq,
+			Events: []domain.Event{{
+				ExecutionID: id, Type: domain.EventWorkflowCancelled,
+				Payload: payload, CreatedAt: e.cfg.Clock().UTC(),
+			}},
+			Projection: &store.ExecutionProjection{Status: domain.StatusCancelled},
+		})
+		if errors.Is(err, domain.ErrConcurrentUpdate) {
+			continue
+		}
+		return err
+	}
+	return fmt.Errorf("cancel execution: %w", domain.ErrConcurrentUpdate)
+}
+
 // FailExecution records a terminal failure for an execution.
 func (e *Engine) FailExecution(ctx context.Context, id uuid.UUID, cause error) error {
 	exec, err := e.store.GetExecution(ctx, id)

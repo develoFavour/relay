@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -33,6 +34,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /api/v1/executions", s.handleList)
 	mux.HandleFunc("GET /api/v1/executions/{id}", s.handleGet)
 	mux.HandleFunc("GET /api/v1/executions/{id}/events", s.handleEvents)
+	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
 	return s.withMiddleware(mux)
 }
 
@@ -125,6 +127,36 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeData(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_body", "request body must be valid JSON: "+err.Error())
+		return
+	}
+	if req.Reason == "" {
+		req.Reason = "cancelled by request"
+	}
+
+	if err := s.engine.Cancel(r.Context(), id, req.Reason); err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	exec, err := s.store.GetExecution(r.Context(), id)
+	if err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, toExecutionResponse(exec))
 }
 
 func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {

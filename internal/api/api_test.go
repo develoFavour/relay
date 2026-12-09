@@ -128,6 +128,41 @@ func TestGetUnknownExecution(t *testing.T) {
 	}
 }
 
+func TestCancelExecution(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodPost, "/api/v1/executions",
+		`{"workflow":"hello","version":1,"input":{"name":"api"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var started struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode start response: %v", err)
+	}
+
+	rec = serve(t, h, http.MethodPost, "/api/v1/executions/"+started.Data.ID+"/cancel", `{"reason":"test"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var cancelled struct {
+		Data struct {
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelled); err != nil {
+		t.Fatalf("decode cancel response: %v", err)
+	}
+	if cancelled.Data.Status != "cancelled" {
+		t.Fatalf("status = %q, want cancelled", cancelled.Data.Status)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	t.Parallel()
 

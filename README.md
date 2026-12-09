@@ -106,6 +106,7 @@ curl -s localhost:8080/api/v1/executions/<id>/events
 | `GET`  | `/api/v1/executions` | List recent executions |
 | `GET`  | `/api/v1/executions/{id}` | Execution status + output |
 | `GET`  | `/api/v1/executions/{id}/events` | Full event history |
+| `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
@@ -152,7 +153,7 @@ CI runs the suite with the race detector against a Postgres service container.
 ## Roadmap
 
 - [x] **Week 1** — domain model, event store, deterministic replay, task queue, worker pool, HTTP API
-- [ ] **Week 2** — retries, leases/heartbeats, result deduplication, execution cancellation
+- [x] **Week 2** — lease heartbeats, retry backoff with jitter, activity result deduplication, cancellation
 - [ ] **Week 3** — durable timers, signals, sagas/compensation
 - [ ] **Week 4** — polished Go SDK, SSE stream, CLI
 - [ ] **Week 5** — dashboard: DAG, event timeline
