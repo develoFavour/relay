@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/develoFavour/relay/internal/domain"
@@ -37,8 +38,14 @@ type Server struct {
 	log    *slog.Logger
 }
 
+// Config tunes the HTTP server.
+type Config struct {
+	// AllowedOrigins enables CORS for browser clients when non-empty.
+	AllowedOrigins []string
+}
+
 // New builds the HTTP handler with all routes and middleware.
-func New(eng *engine.Engine, st store.Store, log *slog.Logger) http.Handler {
+func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.Handler {
 	s := &Server{engine: eng, store: st, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
@@ -49,7 +56,39 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/v1/executions/{id}/signals/{name}", s.handleSignal)
 	mux.HandleFunc("GET /api/v1/executions/{id}/stream", s.handleStream)
-	return s.withMiddleware(mux)
+
+	var handler http.Handler = mux
+	if len(cfg.AllowedOrigins) > 0 {
+		handler = withCORS(cfg.AllowedOrigins, handler)
+	}
+	return s.withMiddleware(handler)
+}
+
+// withCORS allows browser clients from the configured origins. Only
+// listed origins get a header; others are treated as cross-origin
+// requests the browser will block.
+func withCORS(origins []string, next http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, o := range origins {
+		allowed[strings.TrimSpace(o)] = struct{}{}
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if _, ok := allowed[origin]; ok && origin != "" {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Add("Vary", "Origin")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			h.Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

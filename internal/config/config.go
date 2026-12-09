@@ -20,6 +20,8 @@ type Config struct {
 	ActivityTimeout time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+	// CORSOrigins are browser origins allowed to call the API.
+	CORSOrigins []string
 }
 
 // Load reads configuration from the environment, applying dev defaults.
@@ -27,6 +29,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		HTTPAddr:    env("HTTP_ADDR", ":8080"),
 		DatabaseURL: env("DATABASE_URL", "postgres://relay:relay@localhost:55433/relay?sslmode=disable"),
+		CORSOrigins: envList("CORS_ORIGINS", []string{"http://localhost:3000"}),
 	}
 	var err error
 	if cfg.WorkerCount, err = envInt("WORKER_COUNT", 4); err != nil {
@@ -55,6 +58,22 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envList reads a comma-separated list, trimming entries and dropping
+// empties.
+func envList(key string, fallback []string) []string {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func envInt(key string, fallback int) (int, error) {

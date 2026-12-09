@@ -81,7 +81,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.New(eng, st, log),
+		Handler:           api.New(eng, st, log, api.Config{AllowedOrigins: cfg.CORSOrigins}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

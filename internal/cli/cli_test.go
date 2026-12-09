@@ -25,7 +25,7 @@ func newServer(t *testing.T) *httptest.Server {
 		t.Fatalf("register example: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(api.New(engine.New(st, reg, log, engine.Config{}), st, log))
+	srv := httptest.NewServer(api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{}))
 	t.Cleanup(srv.Close)
 	return srv
 }

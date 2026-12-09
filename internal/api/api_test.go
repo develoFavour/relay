@@ -27,7 +27,7 @@ func newHandler(t *testing.T) http.Handler {
 		t.Fatalf("register example: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return api.New(engine.New(st, reg, log, engine.Config{}), st, log)
+	return api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{})
 }
 
 func serve(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -235,7 +235,7 @@ func TestStreamExecution(t *testing.T) {
 		<-done
 	})
 
-	srv := httptest.NewServer(api.New(eng, st, log))
+	srv := httptest.NewServer(api.New(eng, st, log, api.Config{}))
 	t.Cleanup(srv.Close)
 
 	exec, err := eng.Start(ctx, engine.StartRequest{
@@ -273,6 +273,40 @@ func TestStreamExecution(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("stream is missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestCORS(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register example: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := api.New(engine.New(st, reg, log, engine.Config{}), st, log,
+		api.Config{AllowedOrigins: []string{"http://localhost:3000"}})
+
+	// A preflight from an allowed origin is answered with CORS headers.
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/executions", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("preflight status = %d, want 204", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Fatalf("allow-origin = %q", got)
+	}
+
+	// A different origin gets no CORS grant.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req.Header.Set("Origin", "http://evil.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("allow-origin = %q for a disallowed origin", got)
 	}
 }
 
