@@ -1,0 +1,198 @@
+package engine
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"time"
+
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/sdk"
+	"github.com/google/uuid"
+)
+
+// ErrNonDeterministic means workflow code took a different path than the
+// recorded history. It almost always means the code changed underneath an
+// in-flight execution.
+var ErrNonDeterministic = errors.New("non-deterministic workflow")
+
+// blocked unwinds a workflow that is waiting on a durable side effect.
+// It uses panic/recover so user error handling cannot swallow it.
+type blocked struct{}
+
+// activityRecord is the history of one activity call, rebuilt from events.
+type activityRecord struct {
+	name      string
+	scheduled bool
+	done      bool
+	failed    bool
+	result    json.RawMessage
+	err       string
+}
+
+// replay is a deterministic view of one execution's history. It
+// implements sdk.Executor: every call either returns a recorded value or
+// records a new decision.
+type replay struct {
+	execution   domain.Execution
+	startedAt   time.Time
+	records     []activityRecord
+	next        int // index of the next activity call
+	commands    []command
+	rand        *rand.Rand
+	uuidCounter uint64
+}
+
+func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
+	r := &replay{execution: exec}
+	for _, e := range history {
+		switch e.Type {
+		case domain.EventExecutionStarted:
+			p, err := domain.DecodePayload[domain.ExecutionStarted](e)
+			if err != nil {
+				return nil, err
+			}
+			r.startedAt = p.StartedAt
+
+		case domain.EventActivityScheduled:
+			p, err := domain.DecodePayload[domain.ActivityScheduled](e)
+			if err != nil {
+				return nil, err
+			}
+			r.records = append(r.records, activityRecord{name: p.Name, scheduled: true})
+
+		case domain.EventActivityCompleted:
+			p, err := domain.DecodePayload[domain.ActivityCompleted](e)
+			if err != nil {
+				return nil, err
+			}
+			rec, err := r.lastOpenRecord(p.Name)
+			if err != nil {
+				return nil, err
+			}
+			rec.done = true
+			rec.result = p.Result
+
+		case domain.EventActivityFailed:
+			p, err := domain.DecodePayload[domain.ActivityFailed](e)
+			if err != nil {
+				return nil, err
+			}
+			rec, err := r.lastOpenRecord(p.Name)
+			if err != nil {
+				return nil, err
+			}
+			rec.failed = true
+			rec.err = p.Error
+		}
+	}
+
+	if r.startedAt.IsZero() {
+		r.startedAt = exec.CreatedAt
+	}
+	seed := sha256.Sum256(exec.ID[:])
+	r.rand = rand.New(rand.NewSource(int64(binary.BigEndian.Uint64(seed[:8]))))
+	return r, nil
+}
+
+// lastOpenRecord returns the record a completion event belongs to.
+func (r *replay) lastOpenRecord(name string) (*activityRecord, error) {
+	if len(r.records) == 0 {
+		return nil, fmt.Errorf("%w: completion for %q without a scheduled activity", domain.ErrCorruptHistory, name)
+	}
+	rec := &r.records[len(r.records)-1]
+	if rec.name != name || !rec.scheduled || rec.done || rec.failed {
+		return nil, fmt.Errorf("%w: unexpected completion for %q", domain.ErrCorruptHistory, name)
+	}
+	return rec, nil
+}
+
+// Now returns the recorded start time. It never reads the wall clock, so
+// replay is identical no matter when it runs.
+func (r *replay) Now() time.Time { return r.startedAt }
+
+// Rand returns the deterministic random source.
+func (r *replay) Rand() *rand.Rand { return r.rand }
+
+// NewUUID derives stable UUIDs from the execution ID and a call counter.
+func (r *replay) NewUUID() uuid.UUID {
+	r.uuidCounter++
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], r.uuidCounter)
+	return uuid.NewSHA1(r.execution.ID, counter[:])
+}
+
+// Activity returns the recorded result for this call, or records a new
+// schedule decision and blocks. It panics with blocked when the workflow
+// must wait for a side effect.
+func (r *replay) Activity(name string, input json.RawMessage) (json.RawMessage, error) {
+	idx := r.next
+	r.next++
+
+	if idx >= len(r.records) {
+		r.commands = append(r.commands, scheduleActivity{
+			name:           name,
+			input:          input,
+			idempotencyKey: idempotencyKey(r.execution.ID, idx, name),
+		})
+		panic(blocked{})
+	}
+
+	rec := r.records[idx]
+	if rec.name != name {
+		return nil, fmt.Errorf("%w: activity #%d is %q in history but %q in workflow",
+			ErrNonDeterministic, idx, rec.name, name)
+	}
+	switch {
+	case rec.failed:
+		return nil, errors.New(rec.err)
+	case rec.done:
+		return rec.result, nil
+	default: // scheduled, still running
+		panic(blocked{})
+	}
+}
+
+// idempotencyKey is stable across retries and replays of the same
+// logical step, which is what makes at-least-once execution safe.
+func idempotencyKey(execID uuid.UUID, index int, name string) string {
+	h := sha256.New()
+	h.Write(execID[:])
+	fmt.Fprintf(h, ":%d:%s", index, name)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// runWorkflow replays fn and returns the decisions it produced before
+// returning or blocking. A blocked workflow unwinds via panic; any other
+// panic is re-raised.
+func runWorkflow(fn sdk.WorkflowFunc, r *replay, input json.RawMessage) (cmds []command) {
+	ctx := sdk.NewContext(r)
+	defer func() {
+		if v := recover(); v != nil {
+			if _, ok := v.(blocked); ok {
+				cmds = r.commands
+				return
+			}
+			panic(v)
+		}
+	}()
+
+	result, err := fn(ctx, input)
+	if err != nil {
+		return append(r.commands, failWorkflow{err: err})
+	}
+	if r.next != len(r.records) {
+		return append(r.commands, failWorkflow{err: fmt.Errorf(
+			"%w: workflow finished after %d activity calls but history has %d",
+			ErrNonDeterministic, r.next, len(r.records))})
+	}
+	payload, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		return append(r.commands, failWorkflow{err: fmt.Errorf("encode workflow result: %w", marshalErr)})
+	}
+	return append(r.commands, completeWorkflow{result: payload})
+}

@@ -1,0 +1,369 @@
+// Package engine is Relay's core: it replays workflows against the event
+// history and turns their decisions into durable events.
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/internal/store"
+	"github.com/develoFavour/relay/sdk"
+	"github.com/google/uuid"
+)
+
+const (
+	defaultActivityTimeout = 30 * time.Second
+	defaultMaxAttempts     = 5
+)
+
+// Config tunes engine behavior. Zero values get sensible defaults.
+type Config struct {
+	// ActivityTimeout bounds a single activity attempt.
+	ActivityTimeout time.Duration
+	// MaxAttempts is how often a task may be retried.
+	MaxAttempts int
+	// Clock is injectable for deterministic tests.
+	Clock func() time.Time
+}
+
+// Engine turns durable tasks into event-log appends.
+type Engine struct {
+	store    store.Store
+	registry *Registry
+	log      *slog.Logger
+	cfg      Config
+}
+
+// New builds an engine. log must not be nil.
+func New(st store.Store, reg *Registry, log *slog.Logger, cfg Config) *Engine {
+	if cfg.ActivityTimeout <= 0 {
+		cfg.ActivityTimeout = defaultActivityTimeout
+	}
+	if cfg.MaxAttempts <= 0 {
+		cfg.MaxAttempts = defaultMaxAttempts
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = time.Now
+	}
+	return &Engine{store: st, registry: reg, log: log, cfg: cfg}
+}
+
+// StartRequest describes a new execution.
+type StartRequest struct {
+	Workflow string
+	Version  int
+	Input    json.RawMessage
+}
+
+// Start creates an execution and enqueues its first workflow task.
+func (e *Engine) Start(ctx context.Context, req StartRequest) (domain.Execution, error) {
+	if req.Workflow == "" {
+		return domain.Execution{}, fmt.Errorf("%w: workflow is required", domain.ErrInvalid)
+	}
+	if req.Version < 1 {
+		return domain.Execution{}, fmt.Errorf("%w: version must be >= 1", domain.ErrInvalid)
+	}
+	if len(req.Input) == 0 {
+		req.Input = json.RawMessage(`{}`)
+	}
+	if !json.Valid(req.Input) {
+		return domain.Execution{}, fmt.Errorf("%w: input must be valid JSON", domain.ErrInvalid)
+	}
+	if _, ok := e.registry.Workflow(req.Workflow, req.Version); !ok {
+		return domain.Execution{}, fmt.Errorf("%w: workflow %q v%d is not registered",
+			domain.ErrInvalid, req.Workflow, req.Version)
+	}
+
+	now := e.cfg.Clock().UTC()
+	execID := uuid.New()
+	payload, err := domain.EncodePayload(domain.ExecutionStarted{
+		Workflow: req.Workflow, Version: req.Version, Input: req.Input, StartedAt: now,
+	})
+	if err != nil {
+		return domain.Execution{}, err
+	}
+
+	exec := domain.Execution{
+		ID:              execID,
+		WorkflowName:    req.Workflow,
+		WorkflowVersion: req.Version,
+		Status:          domain.StatusPending,
+		Input:           req.Input,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	events := []domain.Event{{
+		ExecutionID: execID, Type: domain.EventExecutionStarted, Payload: payload, CreatedAt: now,
+	}}
+	tasks := []domain.Task{e.newWorkflowTask(execID, now)}
+
+	if err := e.store.CreateExecution(ctx, exec, events, tasks); err != nil {
+		return domain.Execution{}, err
+	}
+	return exec, nil
+}
+
+// ProcessWorkflowTask replays one execution and persists its decisions.
+// A stale replay is discarded: the newer history will re-derive them.
+func (e *Engine) ProcessWorkflowTask(ctx context.Context, task domain.Task) error {
+	exec, err := e.store.GetExecution(ctx, task.ExecutionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil // execution was deleted; nothing to do
+	}
+	if err != nil {
+		return err
+	}
+	if exec.Status.Terminal() {
+		return nil
+	}
+
+	history, err := e.store.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		return err
+	}
+
+	fn, ok := e.registry.Workflow(exec.WorkflowName, exec.WorkflowVersion)
+	if !ok {
+		return e.failExecution(ctx, exec, fmt.Errorf(
+			"workflow %q v%d is not registered", exec.WorkflowName, exec.WorkflowVersion))
+	}
+
+	r, err := newReplay(exec, history)
+	if err != nil {
+		return e.failExecution(ctx, exec, err)
+	}
+
+	return e.applyCommands(ctx, exec, runWorkflow(fn, r, exec.Input))
+}
+
+// ProcessActivityTask executes one side effect and records its outcome.
+// A returned error means the attempt failed and the task should be retried.
+func (e *Engine) ProcessActivityTask(ctx context.Context, task domain.Task) error {
+	var payload domain.ActivityTaskPayload
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
+		return fmt.Errorf("decode activity task %s: %w", task.ID, err)
+	}
+
+	fn, ok := e.registry.Activity(payload.Name)
+	if !ok {
+		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name,
+			fmt.Errorf("activity %q is not registered", payload.Name))
+	}
+
+	actCtx, cancel := context.WithTimeout(ctx, e.cfg.ActivityTimeout)
+	defer cancel()
+
+	out, err := fn(actCtx, sdk.ActivityInput{
+		Payload:        payload.Input,
+		IdempotencyKey: payload.IdempotencyKey,
+	})
+	if err != nil {
+		return err
+	}
+	result, err := json.Marshal(out)
+	if err != nil {
+		return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name,
+			fmt.Errorf("encode activity result: %w", err))
+	}
+
+	completed, err := domain.EncodePayload(domain.ActivityCompleted{Name: payload.Name, Result: result})
+	if err != nil {
+		return err
+	}
+	return e.appendFact(ctx, task.ExecutionID, domain.EventActivityCompleted, completed)
+}
+
+// FailActivity records a permanent activity failure and wakes the
+// workflow so it can handle the error (retry, compensate, or fail).
+func (e *Engine) FailActivity(ctx context.Context, task domain.Task, cause error) error {
+	var payload domain.ActivityTaskPayload
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
+		return fmt.Errorf("decode activity task %s: %w", task.ID, err)
+	}
+	return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, cause)
+}
+
+// FailExecution records a terminal failure for an execution.
+func (e *Engine) FailExecution(ctx context.Context, id uuid.UUID, cause error) error {
+	exec, err := e.store.GetExecution(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if exec.Status.Terminal() {
+		return nil
+	}
+	return e.failExecution(ctx, exec, cause)
+}
+
+func (e *Engine) newWorkflowTask(execID uuid.UUID, now time.Time) domain.Task {
+	return domain.Task{
+		ID:          uuid.New(),
+		ExecutionID: execID,
+		Kind:        domain.TaskWorkflow,
+		Status:      domain.TaskPending,
+		// VisibleAt is left zero: the store makes it immediately visible
+		// using the database clock, which avoids app/db clock skew.
+		MaxAttempts: e.cfg.MaxAttempts,
+		CreatedAt:   now,
+	}
+}
+
+// applyCommands converts replay decisions into events and tasks and commits
+// them atomically.
+func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds []command) error {
+	if len(cmds) == 0 {
+		return nil
+	}
+	now := e.cfg.Clock().UTC()
+
+	var (
+		events []domain.Event
+		tasks  []domain.Task
+		proj   *store.ExecutionProjection
+	)
+	for _, cmd := range cmds {
+		switch c := cmd.(type) {
+		case scheduleActivity:
+			payload, err := domain.EncodePayload(domain.ActivityScheduled{
+				Name: c.name, Input: c.input, IdempotencyKey: c.idempotencyKey,
+			})
+			if err != nil {
+				return err
+			}
+			events = append(events, domain.Event{
+				ExecutionID: exec.ID, Type: domain.EventActivityScheduled, Payload: payload, CreatedAt: now,
+			})
+
+			taskPayload, err := domain.EncodePayload(domain.ActivityTaskPayload{
+				Name: c.name, Input: c.input, IdempotencyKey: c.idempotencyKey,
+			})
+			if err != nil {
+				return err
+			}
+			tasks = append(tasks, domain.Task{
+				ID:             uuid.New(),
+				ExecutionID:    exec.ID,
+				Kind:           domain.TaskActivity,
+				Name:           c.name,
+				Payload:        taskPayload,
+				Status:         domain.TaskPending,
+				MaxAttempts:    e.cfg.MaxAttempts,
+				IdempotencyKey: c.idempotencyKey,
+				CreatedAt:      now,
+			})
+			if proj == nil {
+				proj = &store.ExecutionProjection{Status: domain.StatusRunning}
+			}
+
+		case completeWorkflow:
+			payload, err := domain.EncodePayload(domain.WorkflowCompleted{Result: c.result})
+			if err != nil {
+				return err
+			}
+			events = append(events, domain.Event{
+				ExecutionID: exec.ID, Type: domain.EventWorkflowCompleted, Payload: payload, CreatedAt: now,
+			})
+			proj = &store.ExecutionProjection{Status: domain.StatusCompleted, Output: c.result}
+
+		case failWorkflow:
+			payload, err := domain.EncodePayload(domain.WorkflowFailed{Error: c.err.Error()})
+			if err != nil {
+				return err
+			}
+			events = append(events, domain.Event{
+				ExecutionID: exec.ID, Type: domain.EventWorkflowFailed, Payload: payload, CreatedAt: now,
+			})
+			proj = &store.ExecutionProjection{Status: domain.StatusFailed, Error: c.err.Error()}
+		}
+	}
+
+	_, err := e.store.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID,
+		ExpectedSeq: exec.CurrentSeq,
+		Events:      events,
+		Tasks:       tasks,
+		Projection:  proj,
+	})
+	if errors.Is(err, domain.ErrConcurrentUpdate) {
+		// Another worker advanced this execution first. Our decisions are
+		// stale; the winning worker's task will re-derive them.
+		e.log.Debug("discarding stale workflow decisions", "execution", exec.ID)
+		return nil
+	}
+	return err
+}
+
+// appendFact records an activity outcome, which must never be lost.
+// Unlike workflow decisions, facts cannot be re-derived, so concurrent
+// conflicts are retried instead of discarded.
+func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ domain.EventType, payload json.RawMessage) error {
+	const maxRetries = 5
+	var lastErr error
+	for range maxRetries {
+		exec, err := e.store.GetExecution(ctx, executionID)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if exec.Status.Terminal() {
+			return nil // nothing is waiting for this result anymore
+		}
+
+		now := e.cfg.Clock().UTC()
+		_, err = e.store.AppendEvents(ctx, store.AppendRequest{
+			ExecutionID: exec.ID,
+			ExpectedSeq: exec.CurrentSeq,
+			Events: []domain.Event{{
+				ExecutionID: exec.ID, Type: typ, Payload: payload, CreatedAt: now,
+			}},
+			Tasks:      []domain.Task{e.newWorkflowTask(exec.ID, now)},
+			Projection: &store.ExecutionProjection{Status: domain.StatusRunning},
+		})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, domain.ErrConcurrentUpdate) {
+			return err
+		}
+		lastErr = err
+	}
+	return fmt.Errorf("append %s: %w", typ, lastErr)
+}
+
+func (e *Engine) appendActivityFailure(ctx context.Context, executionID uuid.UUID, name string, cause error) error {
+	payload, err := domain.EncodePayload(domain.ActivityFailed{Name: name, Error: cause.Error()})
+	if err != nil {
+		return err
+	}
+	return e.appendFact(ctx, executionID, domain.EventActivityFailed, payload)
+}
+
+func (e *Engine) failExecution(ctx context.Context, exec domain.Execution, cause error) error {
+	payload, err := domain.EncodePayload(domain.WorkflowFailed{Error: cause.Error()})
+	if err != nil {
+		return err
+	}
+	_, err = e.store.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID,
+		ExpectedSeq: exec.CurrentSeq,
+		Events: []domain.Event{{
+			ExecutionID: exec.ID, Type: domain.EventWorkflowFailed,
+			Payload: payload, CreatedAt: e.cfg.Clock().UTC(),
+		}},
+		Projection: &store.ExecutionProjection{Status: domain.StatusFailed, Error: cause.Error()},
+	})
+	if errors.Is(err, domain.ErrConcurrentUpdate) {
+		return nil
+	}
+	return err
+}
