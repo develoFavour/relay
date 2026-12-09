@@ -1,0 +1,21 @@
+# Binaries and build output
+/bin/
+*.exe
+*.test
+coverage.out
+coverage.html
+
+# Local configuration and secrets
+.env
+.env*.local
+
+# Dashboard build artifacts (web/ arrives later)
+node_modules/
+web/.next/
+web/out/
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
