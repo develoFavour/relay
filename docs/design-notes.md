@@ -28,22 +28,15 @@ safe. The log and dashboard show delivery order, not the point of consumption.
 - **Direction:** emit an explicit `SignalConsumed` event as a replay command, or index
   consumption in the projection.
 
-## 3. Cancellation is immediate and does not compensate
+## 3. Cancellation runs compensation (implemented, see ADR 0006)
 
-`Engine.Cancel` appends a terminal `WorkflowCancelled` event; in-flight results are
-then ignored. That is honest for "stop now", but `sdk.Saga` compensation does not run
-on cancellation, unlike on failure.
+Cancellation is a durable request: `Cancel` appends `WorkflowCancelRequested`, the
+workflow wakes, a signal wait returns `ErrCancelled`, and the saga compensates before
+the engine records `WorkflowCancelled` (`cancelling → compensating → cancelled`).
 
-Planned direction: a non-terminal `cancelling` state.
-
-1. `Cancel` appends `WorkflowCancelRequested` and wakes the workflow.
-2. The SDK exposes `ctx.Cancelled()`; pending `Activity`/`Sleep`/`WaitForSignal` calls
-   return `sdk.ErrCancelled`.
-3. The workflow unwinds through its deferred `saga.Compensate`, whose steps are
-   ordinary durable activities.
-4. The engine then records `WorkflowCancelled`.
-
-Cancellation becomes "requested → compensating → cancelled", never "stopped mid-saga".
+Remaining constraint: activities and timers that are already scheduled are awaited, not
+aborted. Interrupting them would require recording an explicit step-cancellation event
+so replay stays deterministic.
 
 ## 4. Projection ownership and task retention (resolved)
 

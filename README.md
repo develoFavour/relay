@@ -189,6 +189,7 @@ CI runs the suite with the race detector against a Postgres service container.
 - [ADR 0003](docs/adr/0003-at-least-once-exactly-once-effects.md) — at-least-once execution, exactly-once effects
 - [ADR 0004](docs/adr/0004-panic-for-replay-blocking.md) — panic/recover unwinds a blocked replay
 - [ADR 0005](docs/adr/0005-timers-as-delayed-tasks.md) — timers are delayed tasks on the queue
+- [ADR 0006](docs/adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
 
 ## Roadmap
 
