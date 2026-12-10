@@ -44,6 +44,10 @@ type Store interface {
 	ReleaseTask(ctx context.Context, id uuid.UUID, retryAfter time.Duration, final bool) error
 	// RequeueExpired returns leased tasks whose lease expired to the queue.
 	RequeueExpired(ctx context.Context) (int64, error)
+	// PurgeFinishedTasks deletes done/failed tasks created before the
+	// cutoff and returns how many rows were removed. The event log is the
+	// source of truth; task rows are only queue state.
+	PurgeFinishedTasks(ctx context.Context, before time.Time) (int64, error)
 
 	// Ping checks database reachability.
 	Ping(ctx context.Context) error

@@ -19,10 +19,14 @@ import (
 // Config tunes a worker pool.
 type Config struct {
 	// WorkerID identifies this process when leasing tasks.
-	WorkerID     string
-	Concurrency  int
-	Lease        time.Duration
+	WorkerID    string
+	Concurrency int
+	Lease       time.Duration
+	// PollInterval is how often idle workers check for tasks.
 	PollInterval time.Duration
+	// TaskRetention is how long finished task rows are kept before the
+	// reaper purges them. Zero uses 24h.
+	TaskRetention time.Duration
 }
 
 // Pool claims and executes workflow and activity tasks. Loops are
@@ -47,6 +51,9 @@ func New(st store.Store, eng *engine.Engine, log *slog.Logger, cfg Config) *Pool
 	}
 	if cfg.WorkerID == "" {
 		cfg.WorkerID = "worker"
+	}
+	if cfg.TaskRetention <= 0 {
+		cfg.TaskRetention = 24 * time.Hour
 	}
 	return &Pool{store: st, engine: eng, log: log, cfg: cfg}
 }
@@ -178,6 +185,7 @@ func (p *Pool) release(ctx context.Context, task domain.Task, final bool) {
 func (p *Pool) reaper(ctx context.Context) {
 	ticker := time.NewTicker(p.cfg.Lease / 2)
 	defer ticker.Stop()
+	lastPurge := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -186,10 +194,21 @@ func (p *Pool) reaper(ctx context.Context) {
 			n, err := p.store.RequeueExpired(ctx)
 			if err != nil {
 				p.log.Error("requeue expired tasks", "error", err)
-				continue
-			}
-			if n > 0 {
+			} else if n > 0 {
 				p.log.Warn("requeued expired tasks", "count", n)
+			}
+
+			// Retention runs at most hourly; the queue is small and
+			// deleting often would be wasted work.
+			if time.Since(lastPurge) >= time.Hour {
+				cutoff := time.Now().Add(-p.cfg.TaskRetention)
+				purged, err := p.store.PurgeFinishedTasks(ctx, cutoff)
+				if err != nil {
+					p.log.Error("purge finished tasks", "error", err)
+				} else if purged > 0 {
+					p.log.Info("purged finished tasks", "count", purged)
+				}
+				lastPurge = time.Now()
 			}
 		}
 	}

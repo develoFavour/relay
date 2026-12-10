@@ -100,6 +100,18 @@ func (s *Store) RequeueExpired(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
+// PurgeFinishedTasks deletes completed or failed tasks older than the
+// cutoff so the queue table does not grow without bound.
+func (s *Store) PurgeFinishedTasks(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		delete from tasks
+		where status in ('done', 'failed') and created_at < $1`, before)
+	if err != nil {
+		return 0, fmt.Errorf("purge finished tasks: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

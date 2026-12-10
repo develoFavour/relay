@@ -247,6 +247,20 @@ func (s *Store) RequeueExpired(_ context.Context) (int64, error) {
 	return n, nil
 }
 
+func (s *Store) PurgeFinishedTasks(_ context.Context, before time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+	for id, t := range s.tasks {
+		if (t.Status == domain.TaskDone || t.Status == domain.TaskFailed) && t.CreatedAt.Before(before) {
+			delete(s.tasks, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *Store) Ping(context.Context) error { return nil }
 
 func cloneExecution(e domain.Execution) domain.Execution {

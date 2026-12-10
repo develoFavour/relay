@@ -246,6 +246,43 @@ func TestEventsAfter(t *testing.T) {
 	}
 }
 
+func TestPurgeFinishedTasks(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	old := time.Now().Add(-48 * time.Hour).UTC()
+
+	finished := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskWorkflow,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: old,
+	}
+	if err := st.CreateExecution(ctx, exec, events, []domain.Task{finished}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := st.CompleteTask(ctx, finished.ID); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	// Pending work must survive no matter how old it is.
+	pending := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskActivity,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: old,
+	}
+	if _, err := st.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID, ExpectedSeq: 1, Tasks: []domain.Task{pending},
+	}); err != nil {
+		t.Fatalf("append pending task: %v", err)
+	}
+
+	n, err := st.PurgeFinishedTasks(ctx, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("purged %d tasks, want 1", n)
+	}
+}
+
 func TestExtendLease(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
