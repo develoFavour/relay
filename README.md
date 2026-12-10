@@ -128,6 +128,9 @@ defaulting to `http://localhost:8080`. The API allows the dashboard origin via
 | `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
 | `POST` | `/api/v1/executions/{id}/signals/{name}` | Send a signal (JSON payload) |
 | `GET`  | `/api/v1/executions/{id}/stream` | Live event stream (SSE) |
+| `GET`  | `/api/v1/stats` | Execution and queue counts |
+| `GET`  | `/api/v1/chaos` | Current chaos configuration (when enabled) |
+| `POST` | `/api/v1/chaos` | Inject failures/latency (when enabled) |
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
@@ -164,6 +167,8 @@ All environment variables are optional for local development; see `.env.example`
 | `ACTIVITY_TIMEOUT` | `30s` |
 | `SHUTDOWN_TIMEOUT` | `10s` |
 | `LOG_LEVEL` | `info` |
+| `CORS_ORIGINS` | `http://localhost:3000` |
+| `CHAOS_ENABLED` | `false` |
 
 ## Testing
 
@@ -198,7 +203,7 @@ CI runs the suite with the race detector against a Postgres service container.
 - [x] **Week 3** — durable timers, signals, sagas/compensation
 - [x] **Week 4** — polished Go SDK, SSE stream, CLI
 - [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
-- [ ] **Week 6** — replay scrubber, chaos controls, demo saga polish
+- [x] **Week 6** — cancellation with compensation, replay scrubber, chaos controls, metrics
 - [ ] **Week 7** — benchmarks, chaos suite, property tests, architecture doc
 - [ ] **Week 8** — deployment, demo video, write-up
 
