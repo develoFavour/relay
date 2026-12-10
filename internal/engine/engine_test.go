@@ -406,6 +406,57 @@ func TestSagaCompensatesInReverse(t *testing.T) {
 	}
 }
 
+func TestSignalDoesNotOverwriteWaitingStatus(t *testing.T) {
+	t.Parallel()
+
+	eng, st := newTestEngineWith(t, func(reg *engine.Registry) {
+		if err := reg.RegisterWorkflow("waiter", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+			var approval map[string]bool
+			if err := ctx.WaitForSignal("approval").Get(&approval); err != nil {
+				return nil, err
+			}
+			return approval, nil
+		}); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+	})
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "waiter", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	drainTasks(t, eng, st)
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusWaiting {
+		t.Fatalf("status after blocking on a signal = %s, want waiting", got.Status)
+	}
+
+	// Delivering the signal must not flip the projection: replay owns it.
+	if err := eng.Signal(ctx, exec.ID, "approval", json.RawMessage(`{"approved":true}`)); err != nil {
+		t.Fatalf("signal: %v", err)
+	}
+	got, err = st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusWaiting {
+		t.Fatalf("status right after signal = %s, want waiting until replay runs", got.Status)
+	}
+
+	drainTasks(t, eng, st)
+	got, err = st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCompleted {
+		t.Fatalf("final status = %s, want completed", got.Status)
+	}
+}
+
 func TestStartValidatesRequest(t *testing.T) {
 	t.Parallel()
 

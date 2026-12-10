@@ -138,7 +138,26 @@ func (e *Engine) ProcessWorkflowTask(ctx context.Context, task domain.Task) erro
 		return e.failExecution(ctx, exec, err)
 	}
 
-	return e.applyCommands(ctx, exec, runWorkflow(fn, r, exec.Input))
+	cmds := runWorkflow(fn, r, exec.Input)
+	if len(cmds) == 0 {
+		// Blocked on a signal: nothing to append, but the projection should
+		// say the execution is waiting, not pending.
+		return e.markWaiting(ctx, exec)
+	}
+	return e.applyCommands(ctx, exec, cmds)
+}
+
+// markWaiting updates the projection for a workflow blocked on a signal.
+func (e *Engine) markWaiting(ctx context.Context, exec domain.Execution) error {
+	_, err := e.store.AppendEvents(ctx, store.AppendRequest{
+		ExecutionID: exec.ID,
+		ExpectedSeq: exec.CurrentSeq,
+		Projection:  &store.ExecutionProjection{Status: domain.StatusWaiting},
+	})
+	if errors.Is(err, domain.ErrConcurrentUpdate) {
+		return nil // a newer worker owns the projection
+	}
+	return err
 }
 
 // ProcessActivityTask executes one side effect and records its outcome.
@@ -190,7 +209,8 @@ func (e *Engine) FailActivity(ctx context.Context, task domain.Task, cause error
 
 // Cancel stops an execution by appending a terminal cancellation event.
 // In-flight activity results are ignored once the execution is terminal.
-// Compensation for cancelled runs arrives with saga support.
+// Saga compensation does not run on cancellation yet; see
+// docs/design-notes.md for the planned cancelling state.
 func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, reason string) error {
 	const maxRetries = 5
 	for range maxRetries {
@@ -431,8 +451,9 @@ func (e *Engine) appendFact(ctx context.Context, executionID uuid.UUID, typ doma
 			Events: []domain.Event{{
 				ExecutionID: exec.ID, Type: typ, Payload: payload, CreatedAt: now,
 			}},
-			Tasks:      []domain.Task{e.newWorkflowTask(exec.ID, now)},
-			Projection: &store.ExecutionProjection{Status: domain.StatusRunning},
+			Tasks: []domain.Task{e.newWorkflowTask(exec.ID, now)},
+			// The projection's status is owned by workflow replay: recording
+			// a fact must not briefly overwrite waiting/compensating.
 		})
 		if err == nil {
 			return nil
