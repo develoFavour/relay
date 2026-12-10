@@ -78,7 +78,7 @@ func TestStartGetSignalCancel(t *testing.T) {
 	}
 
 	code, out, _ = run(t, srv, "cancel", started.ID, "test cleanup")
-	if code != 0 || !strings.Contains(out, `"cancelled"`) {
+	if code != 0 || !strings.Contains(out, `"cancelling"`) {
 		t.Fatalf("cancel = %d %q", code, out)
 	}
 }

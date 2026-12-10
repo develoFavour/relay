@@ -225,7 +225,7 @@ func TestDuplicateActivityResultIsRecordedOnce(t *testing.T) {
 	}
 }
 
-func TestCancelStopsExecution(t *testing.T) {
+func TestCancelFinalizesAfterWorkflowUnwinds(t *testing.T) {
 	t.Parallel()
 
 	eng, st := newTestEngine(t)
@@ -256,33 +256,123 @@ func TestCancelStopsExecution(t *testing.T) {
 	if err := eng.Cancel(ctx, exec.ID, "user asked"); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-
-	// An activity finishing after cancellation must not change the log.
-	if err := eng.ProcessActivityTask(ctx, *actTask); err != nil {
-		t.Fatalf("process activity after cancel: %v", err)
-	}
-
 	got, err := st.GetExecution(ctx, exec.ID)
 	if err != nil {
 		t.Fatalf("get execution: %v", err)
 	}
+	if got.Status != domain.StatusCancelling {
+		t.Fatalf("status after cancel request = %s, want cancelling", got.Status)
+	}
+
+	// An in-flight outcome is still recorded: it is a fact that happened.
+	if err := eng.ProcessActivityTask(ctx, *actTask); err != nil {
+		t.Fatalf("process activity after cancel: %v", err)
+	}
+	// The workflow's completion is then finalized as cancelled.
+	drainTasks(t, eng, st)
+
+	got, err = st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
 	if got.Status != domain.StatusCancelled {
-		t.Fatalf("status = %s, want cancelled", got.Status)
+		t.Fatalf("final status = %s, want cancelled", got.Status)
 	}
 
 	events, err := st.LoadEvents(ctx, exec.ID)
 	if err != nil {
 		t.Fatalf("load events: %v", err)
 	}
+	var cancelled, completed int
 	for _, ev := range events {
-		if ev.Type == domain.EventActivityCompleted {
-			t.Fatal("activity completion was recorded after cancellation")
+		switch ev.Type {
+		case domain.EventWorkflowCancelled:
+			cancelled++
+		case domain.EventWorkflowCompleted:
+			completed++
 		}
+	}
+	if cancelled != 1 || completed != 0 {
+		t.Fatalf("got %d cancelled and %d completed events, want 1 and 0", cancelled, completed)
 	}
 
 	// Cancelling again is a no-op.
 	if err := eng.Cancel(ctx, exec.ID, "again"); err != nil {
 		t.Fatalf("second cancel: %v", err)
+	}
+}
+
+func TestCancelRunsSagaCompensation(t *testing.T) {
+	t.Parallel()
+
+	noop := func(context.Context, sdk.ActivityInput) (any, error) { return nil, nil }
+	eng, st := newTestEngineWith(t, func(reg *engine.Registry) {
+		for _, name := range []string{"forward", "undo"} {
+			if err := reg.RegisterActivity(name, noop); err != nil {
+				t.Fatalf("register activity %s: %v", name, err)
+			}
+		}
+		if err := reg.RegisterWorkflow("cancellable", 1, func(ctx *sdk.Context, _ json.RawMessage) (result any, err error) {
+			saga := sdk.NewSaga(ctx)
+			defer func() { err = saga.Compensate(err) }()
+
+			if err = ctx.Activity("forward", nil).Get(nil); err != nil {
+				return nil, err
+			}
+			saga.OnRollback(func() error { return ctx.Activity("undo", nil).Get(nil) })
+
+			var approval map[string]bool
+			if err = ctx.WaitForSignal("approval").Get(&approval); err != nil {
+				return nil, err
+			}
+			return approval, nil
+		}); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "cancellable", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	drainTasks(t, eng, st) // runs forward, then waits for approval
+
+	if err := eng.Cancel(ctx, exec.ID, "changed my mind"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	drainTasks(t, eng, st) // signal wait returns ErrCancelled → undo runs → finalized
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCancelled {
+		t.Fatalf("final status = %s, want cancelled", got.Status)
+	}
+
+	events, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	var undo bool
+	for _, ev := range events {
+		if ev.Type == domain.EventWorkflowFailed {
+			t.Fatal("cancelled workflow recorded a failure")
+		}
+		if ev.Type != domain.EventActivityScheduled {
+			continue
+		}
+		p, err := domain.DecodePayload[domain.ActivityScheduled](ev)
+		if err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		if p.Name == "undo" && p.Compensation {
+			undo = true
+		}
+	}
+	if !undo {
+		t.Fatal("compensation activity was not scheduled on cancellation")
 	}
 }
 

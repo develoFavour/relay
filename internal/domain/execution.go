@@ -17,6 +17,7 @@ const (
 	StatusRunning      ExecutionStatus = "running"
 	StatusWaiting      ExecutionStatus = "waiting"
 	StatusCompensating ExecutionStatus = "compensating"
+	StatusCancelling   ExecutionStatus = "cancelling"
 	StatusCompleted    ExecutionStatus = "completed"
 	StatusFailed       ExecutionStatus = "failed"
 	StatusCancelled    ExecutionStatus = "cancelled"
@@ -40,14 +41,19 @@ func (s ExecutionStatus) CanTransitionTo(next ExecutionStatus) bool {
 	}
 	switch s {
 	case StatusPending:
-		return next == StatusRunning || next == StatusCancelled
+		return next == StatusRunning || next == StatusCancelling || next == StatusCancelled
 	case StatusRunning:
 		return next == StatusWaiting || next == StatusCompensating ||
-			next == StatusCompleted || next == StatusFailed || next == StatusCancelled
+			next == StatusCancelling || next == StatusCompleted ||
+			next == StatusFailed || next == StatusCancelled
 	case StatusWaiting:
-		return next == StatusRunning || next == StatusCancelled
+		return next == StatusRunning || next == StatusCancelling || next == StatusCancelled
 	case StatusCompensating:
-		return next == StatusFailed || next == StatusCompleted || next == StatusCancelled
+		return next == StatusFailed || next == StatusCompleted ||
+			next == StatusCancelling || next == StatusCancelled
+	case StatusCancelling:
+		// Compensation may still run before the execution is cancelled.
+		return next == StatusCompensating || next == StatusCancelled
 	default:
 		return false // terminal states never move
 	}

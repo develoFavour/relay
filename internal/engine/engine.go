@@ -139,12 +139,18 @@ func (e *Engine) ProcessWorkflowTask(ctx context.Context, task domain.Task) erro
 	}
 
 	cmds := runWorkflow(fn, r, exec.Input)
-	if len(cmds) == 0 {
+	d := decision{commands: cmds, cancelled: r.cancelled, reason: r.cancelReason}
+	if len(d.commands) == 0 {
+		if d.cancelled {
+			// Leave the projection in cancelling: the workflow is blocked on
+			// work that will finish (or expire) later.
+			return nil
+		}
 		// Blocked on a signal: nothing to append, but the projection should
 		// say the execution is waiting, not pending.
 		return e.markWaiting(ctx, exec)
 	}
-	return e.applyCommands(ctx, exec, cmds)
+	return e.applyCommands(ctx, exec, d)
 }
 
 // markWaiting updates the projection for a workflow blocked on a signal.
@@ -207,10 +213,10 @@ func (e *Engine) FailActivity(ctx context.Context, task domain.Task, cause error
 	return e.appendActivityFailure(ctx, task.ExecutionID, payload.Name, payload.IdempotencyKey, cause)
 }
 
-// Cancel stops an execution by appending a terminal cancellation event.
-// In-flight activity results are ignored once the execution is terminal.
-// Saga compensation does not run on cancellation yet; see
-// docs/design-notes.md for the planned cancelling state.
+// Cancel requests cancellation. It is durable but not terminal: the
+// workflow wakes up, stops forward progress, runs any saga compensation,
+// and is finalized as cancelled afterwards. Cancelling an execution that is
+// already stopping or terminal is a no-op.
 func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, reason string) error {
 	const maxRetries = 5
 	for range maxRetries {
@@ -218,22 +224,24 @@ func (e *Engine) Cancel(ctx context.Context, id uuid.UUID, reason string) error 
 		if err != nil {
 			return err
 		}
-		if exec.Status.Terminal() {
-			return nil // already stopped
+		if exec.Status.Terminal() || exec.Status == domain.StatusCancelling {
+			return nil
 		}
 
-		payload, err := domain.EncodePayload(domain.WorkflowCancelled{Reason: reason})
+		payload, err := domain.EncodePayload(domain.WorkflowCancelRequested{Reason: reason})
 		if err != nil {
 			return err
 		}
+		now := e.cfg.Clock().UTC()
 		_, err = e.store.AppendEvents(ctx, store.AppendRequest{
 			ExecutionID: id,
 			ExpectedSeq: exec.CurrentSeq,
 			Events: []domain.Event{{
-				ExecutionID: id, Type: domain.EventWorkflowCancelled,
-				Payload: payload, CreatedAt: e.cfg.Clock().UTC(),
+				ExecutionID: id, Type: domain.EventWorkflowCancelRequested,
+				Payload: payload, CreatedAt: now,
 			}},
-			Projection: &store.ExecutionProjection{Status: domain.StatusCancelled},
+			Tasks:      []domain.Task{e.newWorkflowTask(id, now)},
+			Projection: &store.ExecutionProjection{Status: domain.StatusCancelling},
 		})
 		if errors.Is(err, domain.ErrConcurrentUpdate) {
 			continue
@@ -271,8 +279,8 @@ func (e *Engine) Signal(ctx context.Context, id uuid.UUID, name string, payload 
 	if err != nil {
 		return err
 	}
-	if exec.Status.Terminal() {
-		return fmt.Errorf("%w: execution is already %s", domain.ErrInvalid, exec.Status)
+	if exec.Status.Terminal() || exec.Status == domain.StatusCancelling {
+		return fmt.Errorf("%w: execution is %s", domain.ErrInvalid, exec.Status)
 	}
 
 	eventPayload, err := domain.EncodePayload(domain.SignalReceived{Name: name, Payload: payload})
@@ -311,9 +319,10 @@ func (e *Engine) newWorkflowTask(execID uuid.UUID, now time.Time) domain.Task {
 }
 
 // applyCommands converts replay decisions into events and tasks and commits
-// them atomically.
-func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds []command) error {
-	if len(cmds) == 0 {
+// them atomically. When cancellation was requested, a workflow that finishes
+// is finalized as cancelled instead of completed or failed.
+func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, d decision) error {
+	if len(d.commands) == 0 {
 		return nil
 	}
 	now := e.cfg.Clock().UTC()
@@ -323,7 +332,7 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 		tasks  []domain.Task
 		proj   *store.ExecutionProjection
 	)
-	for _, cmd := range cmds {
+	for _, cmd := range d.commands {
 		switch c := cmd.(type) {
 		case scheduleActivity:
 			payload, err := domain.EncodePayload(domain.ActivityScheduled{
@@ -387,6 +396,17 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 			proj = &store.ExecutionProjection{Status: domain.StatusWaiting}
 
 		case completeWorkflow:
+			if d.cancelled {
+				payload, err := domain.EncodePayload(domain.WorkflowCancelled{Reason: d.reason})
+				if err != nil {
+					return err
+				}
+				events = append(events, domain.Event{
+					ExecutionID: exec.ID, Type: domain.EventWorkflowCancelled, Payload: payload, CreatedAt: now,
+				})
+				proj = &store.ExecutionProjection{Status: domain.StatusCancelled}
+				continue
+			}
 			payload, err := domain.EncodePayload(domain.WorkflowCompleted{Result: c.result})
 			if err != nil {
 				return err
@@ -397,6 +417,19 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, cmds 
 			proj = &store.ExecutionProjection{Status: domain.StatusCompleted, Output: c.result}
 
 		case failWorkflow:
+			if d.cancelled {
+				payload, err := domain.EncodePayload(domain.WorkflowCancelled{
+					Reason: d.reason, Error: c.err.Error(),
+				})
+				if err != nil {
+					return err
+				}
+				events = append(events, domain.Event{
+					ExecutionID: exec.ID, Type: domain.EventWorkflowCancelled, Payload: payload, CreatedAt: now,
+				})
+				proj = &store.ExecutionProjection{Status: domain.StatusCancelled, Error: c.err.Error()}
+				continue
+			}
 			payload, err := domain.EncodePayload(domain.WorkflowFailed{Error: c.err.Error()})
 			if err != nil {
 				return err

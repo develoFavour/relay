@@ -16,11 +16,13 @@ type fakeExecutor struct {
 	result       json.RawMessage
 	signal       json.RawMessage
 	slept        []time.Duration
+	cancelled    bool
 }
 
 func (f *fakeExecutor) Now() time.Time     { return time.Unix(0, 0).UTC() }
 func (f *fakeExecutor) Rand() *rand.Rand   { return rand.New(rand.NewSource(1)) }
 func (f *fakeExecutor) NewUUID() uuid.UUID { return uuid.Nil }
+func (f *fakeExecutor) Cancelled() bool    { return f.cancelled }
 func (f *fakeExecutor) Sleep(d time.Duration) error {
 	f.slept = append(f.slept, d)
 	return nil

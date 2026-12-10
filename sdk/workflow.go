@@ -3,7 +3,13 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
+
+// ErrCancelled is returned by WaitForSignal when the execution was
+// cancelled. Returning it from a workflow unwinds through any deferred
+// Saga.Compensate before the engine finalizes the cancellation.
+var ErrCancelled = errors.New("workflow cancelled")
 
 // WorkflowFunc is the signature of a registered workflow.
 // input is the raw JSON the execution was started with.

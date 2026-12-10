@@ -28,6 +28,8 @@ type Executor interface {
 	Sleep(d time.Duration) error
 	// Signal waits for a named external signal and returns its payload.
 	Signal(name string) (json.RawMessage, error)
+	// Cancelled reports whether a cancellation was requested.
+	Cancelled() bool
 }
 
 // Context is handed to a workflow on every (re)play. It is the only
@@ -64,6 +66,11 @@ func (c *Context) Activity(name string, input any) *ActivityFuture {
 	f.result, f.err = c.exec.Activity(name, payload, c.compensating)
 	return f
 }
+
+// Cancelled reports whether a cancellation was requested. A signal wait
+// then returns ErrCancelled instead of blocking, so a deferred
+// Saga.Compensate can clean up; workflows can also poll this between steps.
+func (c *Context) Cancelled() bool { return c.exec.Cancelled() }
 
 // Sleep durably pauses the workflow. The wait survives restarts because it
 // is recorded as an event and scheduled as a delayed task.

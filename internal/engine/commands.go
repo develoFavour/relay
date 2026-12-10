@@ -39,3 +39,11 @@ func (scheduleActivity) isCommand() {}
 func (startTimer) isCommand()       {}
 func (completeWorkflow) isCommand() {}
 func (failWorkflow) isCommand()     {}
+
+// decision is the outcome of one replay: the commands to apply plus the
+// cancellation state observed in history.
+type decision struct {
+	commands  []command
+	cancelled bool
+	reason    string
+}

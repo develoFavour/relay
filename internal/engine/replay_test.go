@@ -254,6 +254,53 @@ func TestReplayTimersAndSignals(t *testing.T) {
 	}
 }
 
+func TestReplayStopsAtSignalOnCancel(t *testing.T) {
+	t.Parallel()
+
+	exec := domain.Execution{
+		ID:        uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+		CreatedAt: replayBase,
+	}
+	history := []domain.Event{
+		{
+			ExecutionID: exec.ID, Seq: 1, Type: domain.EventExecutionStarted,
+			Payload: mustPayload(t, domain.ExecutionStarted{Workflow: "wf", Version: 1, StartedAt: replayBase}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 2, Type: domain.EventWorkflowCancelRequested,
+			Payload: mustPayload(t, domain.WorkflowCancelRequested{Reason: "test"}),
+		},
+	}
+
+	workflow := func(ctx *sdk.Context, _ json.RawMessage) (result any, err error) {
+		saga := sdk.NewSaga(ctx)
+		defer func() { err = saga.Compensate(err) }()
+		saga.OnRollback(func() error { return ctx.Activity("undo", nil).Get(nil) })
+
+		if !ctx.Cancelled() {
+			return nil, errors.New("workflow did not observe the cancellation")
+		}
+		var approval map[string]bool
+		if err := ctx.WaitForSignal("approval").Get(&approval); err != nil {
+			return nil, err
+		}
+		return approval, nil
+	}
+
+	r, err := newReplay(exec, history)
+	if err != nil {
+		t.Fatalf("newReplay: %v", err)
+	}
+	cmds := runWorkflow(workflow, r, nil)
+	if len(cmds) != 1 {
+		t.Fatalf("commands = %+v, want one compensation schedule", cmds)
+	}
+	sched, ok := cmds[0].(scheduleActivity)
+	if !ok || sched.name != "undo" || !sched.compensation {
+		t.Fatalf("unexpected command %+v", cmds[0])
+	}
+}
+
 func TestReplayRejectsCorruptHistory(t *testing.T) {
 	t.Parallel()
 

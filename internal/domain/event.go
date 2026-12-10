@@ -12,16 +12,17 @@ import (
 type EventType string
 
 const (
-	EventExecutionStarted  EventType = "ExecutionStarted"
-	EventActivityScheduled EventType = "ActivityScheduled"
-	EventActivityCompleted EventType = "ActivityCompleted"
-	EventActivityFailed    EventType = "ActivityFailed"
-	EventTimerStarted      EventType = "TimerStarted"
-	EventTimerFired        EventType = "TimerFired"
-	EventSignalReceived    EventType = "SignalReceived"
-	EventWorkflowCompleted EventType = "WorkflowCompleted"
-	EventWorkflowFailed    EventType = "WorkflowFailed"
-	EventWorkflowCancelled EventType = "WorkflowCancelled"
+	EventExecutionStarted        EventType = "ExecutionStarted"
+	EventActivityScheduled       EventType = "ActivityScheduled"
+	EventActivityCompleted       EventType = "ActivityCompleted"
+	EventActivityFailed          EventType = "ActivityFailed"
+	EventTimerStarted            EventType = "TimerStarted"
+	EventTimerFired              EventType = "TimerFired"
+	EventSignalReceived          EventType = "SignalReceived"
+	EventWorkflowCompleted       EventType = "WorkflowCompleted"
+	EventWorkflowFailed          EventType = "WorkflowFailed"
+	EventWorkflowCancelRequested EventType = "WorkflowCancelRequested"
+	EventWorkflowCancelled       EventType = "WorkflowCancelled"
 )
 
 // Event is one immutable entry in an execution's history.
@@ -90,9 +91,17 @@ type WorkflowFailed struct {
 	Error string `json:"error"`
 }
 
-// WorkflowCancelled records that an execution was stopped by request.
+// WorkflowCancelRequested asks a workflow to stop; it is not terminal.
+type WorkflowCancelRequested struct {
+	Reason string `json:"reason"`
+}
+
+// WorkflowCancelled records that an execution was stopped by request,
+// after any compensation ran.
 type WorkflowCancelled struct {
 	Reason string `json:"reason"`
+	// Error carries the workflow error that ended the unwind, if any.
+	Error string `json:"error,omitempty"`
 }
 
 // EncodePayload marshals a typed payload for storage on an Event.

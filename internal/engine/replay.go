@@ -46,17 +46,19 @@ type timerRecord struct {
 // implements sdk.Executor: every call either returns a recorded value or
 // records a new decision.
 type replay struct {
-	execution   domain.Execution
-	startedAt   time.Time
-	logicalNow  time.Time
-	records     []activityRecord
-	timers      []timerRecord
-	signals     map[string][]json.RawMessage
-	next        int // index of the next activity call
-	nextTimer   int // index of the next timer call
-	commands    []command
-	rand        *rand.Rand
-	uuidCounter uint64
+	execution    domain.Execution
+	startedAt    time.Time
+	logicalNow   time.Time
+	cancelled    bool
+	cancelReason string
+	records      []activityRecord
+	timers       []timerRecord
+	signals      map[string][]json.RawMessage
+	next         int // index of the next activity call
+	nextTimer    int // index of the next timer call
+	commands     []command
+	rand         *rand.Rand
+	uuidCounter  uint64
 }
 
 func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
@@ -128,6 +130,17 @@ func newReplay(exec domain.Execution, history []domain.Event) (*replay, error) {
 				return nil, err
 			}
 			r.signals[p.Name] = append(r.signals[p.Name], p.Payload)
+
+		case domain.EventWorkflowCancelRequested:
+			p, err := domain.DecodePayload[domain.WorkflowCancelRequested](e)
+			if err != nil {
+				return nil, err
+			}
+			// The first request wins; later ones are no-ops.
+			if !r.cancelled {
+				r.cancelled = true
+				r.cancelReason = p.Reason
+			}
 		}
 	}
 
@@ -151,6 +164,9 @@ func (r *replay) lastOpenRecord(name string) (*activityRecord, error) {
 	}
 	return rec, nil
 }
+
+// Cancelled reports whether a cancellation was requested in history.
+func (r *replay) Cancelled() bool { return r.cancelled }
 
 // Now returns the logical workflow clock: the recorded start time advanced
 // by every fired timer consumed so far. It is identical on every replay.
@@ -232,6 +248,9 @@ func (r *replay) Sleep(d time.Duration) error {
 func (r *replay) Signal(name string) (json.RawMessage, error) {
 	queue := r.signals[name]
 	if len(queue) == 0 {
+		if r.cancelled {
+			return nil, sdk.ErrCancelled
+		}
 		panic(blocked{})
 	}
 	r.signals[name] = queue[1:]

@@ -17,6 +17,10 @@ func TestExecutionStatusTransitions(t *testing.T) {
 		{StatusRunning, StatusCompleted, true},
 		{StatusRunning, StatusFailed, true},
 		{StatusWaiting, StatusRunning, true},
+		{StatusWaiting, StatusCancelling, true},
+		{StatusCancelling, StatusCompensating, true},
+		{StatusCancelling, StatusCancelled, true},
+		{StatusCancelling, StatusCompleted, false},
 		{StatusCompensating, StatusFailed, true},
 		{StatusCompleted, StatusRunning, false},
 		{StatusFailed, StatusCompleted, false},
@@ -39,7 +43,7 @@ func TestExecutionStatusTerminal(t *testing.T) {
 			t.Errorf("%s should be terminal", s)
 		}
 	}
-	for _, s := range []ExecutionStatus{StatusPending, StatusRunning, StatusWaiting, StatusCompensating} {
+	for _, s := range []ExecutionStatus{StatusPending, StatusRunning, StatusWaiting, StatusCompensating, StatusCancelling} {
 		if s.Terminal() {
 			t.Errorf("%s should not be terminal", s)
 		}

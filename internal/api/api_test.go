@@ -161,8 +161,8 @@ func TestCancelExecution(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cancelled); err != nil {
 		t.Fatalf("decode cancel response: %v", err)
 	}
-	if cancelled.Data.Status != "cancelled" {
-		t.Fatalf("status = %q, want cancelled", cancelled.Data.Status)
+	if cancelled.Data.Status != "cancelling" {
+		t.Fatalf("status = %q, want cancelling", cancelled.Data.Status)
 	}
 }
 
