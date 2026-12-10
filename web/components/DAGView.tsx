@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import {
   Background,
+  BackgroundVariant,
   Controls,
   Handle,
   MarkerType,
@@ -15,8 +16,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { Step } from "@/lib/derive";
 
-const NODE_WIDTH = 210;
-const COLUMN_GAP = 70;
+const NODE_WIDTH = 220;
+const COLUMN_GAP = 64;
 
 type StepNodeData = {
   label: string;
@@ -28,11 +29,19 @@ type StepNodeData = {
 type StepNode = Node<StepNodeData, "step">;
 
 const STATE_STYLES: Record<string, string> = {
-  running: "border-sky-400/60 bg-sky-500/10 text-sky-100",
-  waiting: "border-amber-400/60 bg-amber-500/10 text-amber-100",
-  completed: "border-emerald-400/50 bg-emerald-500/10 text-emerald-100",
-  failed: "border-rose-400/60 bg-rose-500/10 text-rose-100",
-  compensated: "border-orange-400/60 bg-orange-500/10 text-orange-100",
+  running: "border-obsidian bg-snow text-obsidian",
+  waiting: "border-iron bg-snow text-obsidian",
+  completed: "border-cloud bg-snow text-obsidian",
+  failed: "border-ember bg-snow text-obsidian",
+  compensated: "border-ember bg-snow text-obsidian",
+};
+
+const STATE_BADGES: Record<string, string> = {
+  running: "bg-graphite text-snow",
+  waiting: "bg-iron text-snow",
+  completed: "border border-cloud bg-[#fafafa] text-steel",
+  failed: "bg-ember text-snow",
+  compensated: "bg-ember text-snow",
 };
 
 const KIND_ICONS: Record<string, string> = {
@@ -43,23 +52,29 @@ const KIND_ICONS: Record<string, string> = {
 };
 
 function StepNodeView({ data }: NodeProps<StepNode>) {
-  const style = STATE_STYLES[data.state] ?? "border-white/15 bg-white/5 text-zinc-200";
+  const style = STATE_STYLES[data.state] ?? "border-cloud bg-snow text-obsidian";
+  const badge = STATE_BADGES[data.state] ?? "border border-cloud bg-[#fafafa] text-steel";
+
   return (
     <div
-      className={`relative w-[210px] rounded-xl border px-3 py-2 shadow-lg backdrop-blur ${
+      className={`relative w-[220px] rounded-[14px] border px-4 py-3 ${
         data.compensation ? "border-dashed" : ""
       } ${style}`}
     >
-      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-0 !bg-slate-500" />
-      <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider opacity-70">
-        <span>{KIND_ICONS[data.kind] ?? "•"}</span>
-        <span>{data.compensation ? `${data.kind} · undo` : data.kind}</span>
+      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-0 !bg-mist" />
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-[12px] text-fog">
+          <span>{KIND_ICONS[data.kind] ?? "•"}</span>
+          <span className="capitalize">{data.compensation ? `${data.kind} · undo` : data.kind}</span>
+        </span>
+        <span className={`rounded-[12px] px-2 py-0.5 text-[11px] font-medium capitalize ${badge}`}>
+          {data.state}
+        </span>
       </div>
-      <div className="mt-1 truncate text-sm font-semibold" title={data.label}>
+      <div className="mt-2 truncate text-[14px] font-semibold text-obsidian" title={data.label}>
         {data.label}
       </div>
-      <div className="mt-0.5 text-[10px] uppercase tracking-wider opacity-60">{data.state}</div>
-      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-0 !bg-slate-500" />
+      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-0 !bg-mist" />
     </div>
   );
 }
@@ -76,15 +91,13 @@ function buildGraph(steps: Step[]): { nodes: StepNode[]; edges: Edge[] } {
   let prevCompensation: string | null = null;
 
   const connect = (from: string, to: string, compensation: boolean) => {
-    const color = compensation ? "#fb7185" : "#64748b";
+    const color = compensation ? "#ff5a00" : "#a1a1aa";
     edges.push({
       id: `${from}->${to}`,
       source: from,
       target: to,
       animated: compensation,
-      style: compensation
-        ? { stroke: color, strokeDasharray: "6 4" }
-        : { stroke: color },
+      style: compensation ? { stroke: color, strokeDasharray: "6 4" } : { stroke: color },
       markerEnd: { type: MarkerType.ArrowClosed, color },
     });
   };
@@ -94,7 +107,7 @@ function buildGraph(steps: Step[]): { nodes: StepNode[]; edges: Edge[] } {
       id: step.id,
       type: "step",
       position: step.compensation
-        ? { x: compensationIndex * (NODE_WIDTH + COLUMN_GAP), y: 170 }
+        ? { x: compensationIndex * (NODE_WIDTH + COLUMN_GAP), y: 150 }
         : { x: mainIndex * (NODE_WIDTH + COLUMN_GAP), y: 0 },
       data: {
         label: step.name,
@@ -129,8 +142,8 @@ export function DAGView({ steps }: { steps: Step[] }) {
 
   if (steps.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-zinc-500">
-        No steps yet.
+      <div className="flex h-full items-center justify-center bg-[#fafafa] text-[14px] text-fog">
+        No steps recorded yet.
       </div>
     );
   }
@@ -141,14 +154,14 @@ export function DAGView({ steps }: { steps: Step[] }) {
       edges={edges}
       nodeTypes={nodeTypes}
       fitView
-      fitViewOptions={{ padding: 0.25 }}
+      fitViewOptions={{ padding: 0.28 }}
       nodesDraggable={false}
       nodesConnectable={false}
       edgesFocusable={false}
       minZoom={0.3}
       proOptions={{ hideAttribution: false }}
     >
-      <Background color="#1e293b" gap={24} />
+      <Background variant={BackgroundVariant.Dots} color="#d4d4d8" gap={20} size={1} />
       <Controls showInteractive={false} />
     </ReactFlow>
   );

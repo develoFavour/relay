@@ -1,19 +1,11 @@
 import { formatTime } from "@/lib/format";
 import type { ExecutionEvent } from "@/lib/types";
 
-const EVENT_COLORS: Record<string, string> = {
-  ExecutionStarted: "text-cyan-300",
-  ActivityScheduled: "text-sky-300",
-  ActivityCompleted: "text-emerald-300",
-  ActivityFailed: "text-rose-300",
-  TimerStarted: "text-amber-300",
-  TimerFired: "text-amber-300",
-  SignalReceived: "text-violet-300",
-  WorkflowCancelRequested: "text-yellow-300",
-  WorkflowCompleted: "text-emerald-300",
-  WorkflowFailed: "text-rose-300",
-  WorkflowCancelled: "text-zinc-300",
-};
+const EMBER_EVENTS = new Set([
+  "ActivityFailed",
+  "WorkflowFailed",
+  "WorkflowCancelRequested",
+]);
 
 // EventTimeline renders the raw history. Details/summary keeps payloads
 // expandable without client state. upToSeq dims events after the replay
@@ -28,25 +20,28 @@ export function EventTimeline({
   onSelect?: (seq: number) => void;
 }) {
   if (events.length === 0) {
-    return <p className="text-sm text-zinc-500">No events recorded yet.</p>;
+    return <p className="text-[14px] text-fog">No events recorded yet.</p>;
   }
 
   return (
-    <ol className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+    <ol className="max-h-[440px] space-y-2 overflow-y-auto pr-1">
       {events.map((event) => {
         const dimmed = upToSeq !== undefined && event.seq > upToSeq;
+        const isEmber = EMBER_EVENTS.has(event.type);
         return (
           <li
             key={event.seq}
-            className={`rounded-lg border border-white/5 bg-white/[0.02] ${dimmed ? "opacity-40" : ""}`}
+            className={`rounded-[14px] border border-cloud bg-[#fafafa] transition-opacity ${
+              dimmed ? "opacity-40" : ""
+            }`}
           >
             <details>
-              <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2 text-sm">
-                <span className="w-7 text-right font-mono text-xs text-zinc-500">{event.seq}</span>
-                <span className={`font-semibold ${EVENT_COLORS[event.type] ?? "text-zinc-300"}`}>
+              <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 text-[14px]">
+                <span className="w-6 text-right font-mono text-[12px] text-fog">{event.seq}</span>
+                <span className={`font-semibold ${isEmber ? "text-ember" : "text-obsidian"}`}>
                   {event.type}
                 </span>
-                <span className="ml-auto text-xs text-zinc-500">{formatTime(event.createdAt)}</span>
+                <span className="ml-auto text-[12px] text-fog">{formatTime(event.createdAt)}</span>
                 {onSelect && (
                   <button
                     type="button"
@@ -55,13 +50,13 @@ export function EventTimeline({
                       click.stopPropagation();
                       onSelect(event.seq);
                     }}
-                    className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                    className="rounded-[12px] border border-cloud bg-snow px-2.5 py-1 text-[12px] text-graphite transition-colors hover:border-obsidian hover:text-obsidian"
                   >
-                    replay
+                    Replay
                   </button>
                 )}
               </summary>
-              <pre className="overflow-x-auto border-t border-white/5 px-3 py-2 text-xs text-zinc-300">
+              <pre className="overflow-x-auto border-t border-cloud bg-snow px-4 py-3 font-mono text-[12px] text-graphite">
                 {JSON.stringify(event.payload, null, 2)}
               </pre>
             </details>

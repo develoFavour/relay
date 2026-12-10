@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -15,10 +16,10 @@ import { SignalComposer } from "./SignalComposer";
 import { StatusBadge } from "./StatusBadge";
 
 const STREAM_LABEL: Record<StreamState, { text: string; dot: string }> = {
-  connecting: { text: "connecting", dot: "bg-amber-400 animate-pulse" },
-  live: { text: "live", dot: "bg-emerald-400" },
-  ended: { text: "stream ended", dot: "bg-zinc-500" },
-  offline: { text: "reconnecting", dot: "bg-rose-400 animate-pulse" },
+  connecting: { text: "Connecting", dot: "bg-iron animate-pulse" },
+  live: { text: "Live", dot: "bg-obsidian" },
+  ended: { text: "Stream ended", dot: "bg-ash" },
+  offline: { text: "Reconnecting", dot: "bg-ember animate-pulse" },
 };
 
 // LiveExecution is the client island of the detail page: it hydrates with
@@ -84,17 +85,29 @@ export function LiveExecution({
   const lastVisibleSeq = visibleEvents.at(-1)?.seq ?? 0;
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <div className="space-y-10">
+      <header className="flex flex-wrap items-end justify-between gap-6">
         <div>
-          <p className="text-[11px] uppercase tracking-[0.2em] text-cyan-300">Execution</p>
-          <h1 className="mt-1 text-3xl font-bold">
-            {execution.data.workflow} <span className="text-lg text-zinc-500">v{execution.data.version}</span>
-          </h1>
-          <p className="mt-1 font-mono text-xs text-zinc-500">{executionId}</p>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 rounded-full border border-cloud bg-snow px-3.5 py-1 text-[13px] text-graphite transition-colors hover:border-mist"
+          >
+            <span>←</span>
+            <span>Executions</span>
+          </Link>
+          <div className="mt-4 flex flex-wrap items-baseline gap-3">
+            <h1 className="text-[40px] font-semibold leading-[1.12] text-obsidian sm:text-[56px]">
+              {execution.data.workflow}
+            </h1>
+            <span className="rounded-[12px] border border-cloud bg-snow px-2.5 py-1 text-[13px] text-steel">
+              v{execution.data.version}
+            </span>
+          </div>
+          <p className="mt-2 font-mono text-[13px] text-fog">{executionId}</p>
         </div>
-        <div className="flex items-center gap-4">
-          <span className="flex items-center gap-2 text-xs uppercase tracking-wider text-zinc-400">
+
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-2 rounded-[12px] border border-cloud bg-snow px-3 py-1.5 text-[12px] font-medium text-graphite">
             <span className={`h-2 w-2 rounded-full ${indicator.dot}`} />
             {indicator.text}
           </span>
@@ -102,25 +115,25 @@ export function LiveExecution({
         </div>
       </header>
 
-      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-4 rounded-[36px] border border-cloud bg-snow p-7 sm:grid-cols-4">
         <Stat label="Started" value={formatTime(view.startedAt)} />
         <Stat label="Finished" value={formatTime(view.finishedAt)} />
         <Stat label="Duration" value={view.durationMs === null ? "running…" : formatDuration(view.durationMs)} />
         <Stat label="Events" value={String(view.lastSeq)} />
       </dl>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
-        <div className="space-y-6">
-          <section className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02]">
-            <div className="flex flex-wrap items-center gap-3 border-b border-white/5 px-3 py-2 text-xs text-zinc-400">
+      <div className="grid gap-8 lg:grid-cols-[1fr_360px]">
+        <div className="space-y-8">
+          <section className="overflow-hidden rounded-[36px] border border-cloud bg-snow">
+            <div className="flex flex-wrap items-center gap-3 border-b border-cloud px-6 py-4 text-[13px] text-steel">
               <button
                 type="button"
                 onClick={() => setReplayCount(null)}
                 disabled={!replaying}
-                className={`rounded-lg px-2.5 py-1 font-semibold uppercase tracking-wider transition-colors ${
+                className={`rounded-[12px] px-3 py-1.5 text-[12px] font-medium transition-colors ${
                   replaying
-                    ? "bg-white/5 text-zinc-300 hover:bg-white/10"
-                    : "bg-emerald-500/15 text-emerald-300"
+                    ? "border border-cloud bg-snow text-graphite hover:border-obsidian"
+                    : "bg-obsidian text-snow"
                 }`}
               >
                 ● Live
@@ -135,26 +148,24 @@ export function LiveExecution({
                   setReplayCount(next >= total ? null : next);
                 }}
                 aria-label="Replay position"
-                className="min-w-[120px] flex-1 accent-cyan-400"
+                className="min-w-[120px] flex-1 accent-obsidian"
               />
-              <span className="tabular-nums">
+              <span className="font-mono text-[12px] tabular-nums text-fog">
                 {effectiveCount}/{total} events
               </span>
               {replaying && (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                  REPLAY
+                <span className="rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
+                  Replay
                 </span>
               )}
             </div>
-            <div className="h-[340px]">
+            <div className="h-[360px]">
               <DAGView steps={view.steps} />
             </div>
           </section>
 
-          <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-              Event timeline
-            </h2>
+          <section className="rounded-[36px] border border-cloud bg-snow p-7">
+            <h2 className="mb-4 text-[20px] font-semibold text-obsidian">Event timeline</h2>
             <EventTimeline
               events={events.data}
               upToSeq={replaying ? lastVisibleSeq : undefined}
@@ -163,33 +174,31 @@ export function LiveExecution({
           </section>
         </div>
 
-        <aside className="space-y-6">
-          <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-              Outcome
-            </h2>
+        <aside className="space-y-8">
+          <section className="rounded-[36px] border border-cloud bg-snow p-7">
+            <h2 className="mb-3 text-[20px] font-semibold text-obsidian">Outcome</h2>
             {execution.data.error ? (
-              <p className="mb-3 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              <p className="mb-4 rounded-[14px] border border-ember/30 bg-ember/5 px-4 py-3 text-[13px] text-ember">
                 {execution.data.error}
               </p>
             ) : (
-              <p className="mb-3 text-xs text-zinc-500">
+              <p className="mb-4 text-[14px] text-steel">
                 {terminal ? "Execution reached a terminal state." : "Execution is still in progress."}
               </p>
             )}
-            <pre className="max-h-40 overflow-auto rounded-lg bg-black/30 p-3 text-xs text-zinc-300">
+            <pre className="max-h-44 overflow-auto rounded-[14px] border border-cloud bg-[#fafafa] p-4 font-mono text-[12px] text-graphite">
               {JSON.stringify(execution.data.output ?? execution.data.input ?? {}, null, 2)}
             </pre>
           </section>
 
-          <section className="space-y-6 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+          <section className="space-y-5 rounded-[36px] border border-cloud bg-snow p-7">
             <SignalComposer executionId={executionId} disabled={terminal} />
-            <CancelButton executionId={executionId} disabled={terminal} />
+            <div className="border-t border-cloud pt-5">
+              <CancelButton executionId={executionId} disabled={terminal} />
+            </div>
           </section>
 
-          <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
-            <ChaosPanel />
-          </section>
+          <ChaosPanel />
         </aside>
       </div>
     </div>
@@ -198,9 +207,9 @@ export function LiveExecution({
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/5 bg-white/[0.02] px-3 py-2">
-      <dt className="text-[10px] uppercase tracking-wider text-zinc-500">{label}</dt>
-      <dd className="mt-0.5 text-sm text-zinc-200">{value}</dd>
+    <div>
+      <dt className="text-[12px] font-normal text-fog">{label}</dt>
+      <dd className="mt-1 text-[15px] font-semibold text-obsidian">{value}</dd>
     </div>
   );
 }

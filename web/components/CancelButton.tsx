@@ -23,7 +23,7 @@ export function CancelButton({ executionId, disabled }: { executionId: string; d
           mutation.mutate();
         }
       }}
-      className="w-full rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm font-semibold text-rose-200 transition-colors hover:bg-rose-500/20 disabled:opacity-40"
+      className="w-full rounded-[14px] border border-cloud bg-snow px-4 py-3 text-[14px] font-medium text-ember transition-colors hover:border-ember hover:bg-ember hover:text-snow disabled:pointer-events-none disabled:opacity-40"
     >
       {mutation.isPending ? "Cancelling…" : "Cancel execution"}
     </button>

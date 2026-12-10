@@ -16,23 +16,23 @@ export function RefreshControls() {
   }, [auto, router]);
 
   return (
-    <div className="flex items-center gap-3 text-sm text-zinc-400">
-      <button
-        type="button"
-        onClick={() => router.refresh()}
-        className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 font-medium text-zinc-200 transition-colors hover:bg-white/10"
-      >
-        Refresh
-      </button>
-      <label className="flex cursor-pointer items-center gap-2">
+    <div className="flex items-center gap-2 text-[14px]">
+      <label className="inline-flex cursor-pointer items-center gap-2 rounded-[14px] border border-cloud bg-snow px-3.5 py-2.5 text-graphite transition-colors hover:border-mist">
         <input
           type="checkbox"
           checked={auto}
           onChange={(event) => setAuto(event.target.checked)}
-          className="accent-cyan-400"
+          className="h-3.5 w-3.5 accent-obsidian"
         />
-        Auto-refresh
+        <span>Auto-refresh</span>
       </label>
+      <button
+        type="button"
+        onClick={() => router.refresh()}
+        className="btn-obsidian px-4 py-2.5 text-[14px] font-normal"
+      >
+        Refresh
+      </button>
     </div>
   );
 }

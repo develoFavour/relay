@@ -30,40 +30,51 @@ export default async function ExecutionsPage({
 
   return (
     <section>
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <header className="mb-10 flex flex-wrap items-end justify-between gap-6">
         <div>
-          <p className="text-[11px] uppercase tracking-[0.2em] text-cyan-300">Operations</p>
-          <h1 className="mt-1 text-3xl font-bold">Executions</h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            {executions.length} execution{executions.length === 1 ? "" : "s"} in the system
+          <span className="inline-flex items-center rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
+            Durable Engine
+          </span>
+          <h1 className="mt-4 text-[40px] font-semibold leading-[1.12] tracking-normal text-obsidian sm:text-[56px]">
+            Executions
+          </h1>
+          <p className="mt-3 text-[15px] text-steel">
+            {executions.length} execution{executions.length === 1 ? "" : "s"} recorded in the event log
           </p>
         </div>
         <RefreshControls />
       </header>
 
       {error ? (
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-5 py-4 text-sm text-amber-100">
-          <p className="font-semibold">API unreachable</p>
-          <p className="mt-1 text-amber-200/80">{error}</p>
-          <p className="mt-2 text-xs text-amber-200/60">
-            Start it with <code className="rounded bg-black/30 px-1.5 py-0.5">go run ./cmd/relayd</code> and
-            refresh.
+        <div className="rounded-[36px] bg-slate p-7 text-snow">
+          <span className="inline-flex items-center rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
+            Offline
+          </span>
+          <h2 className="mt-4 text-[32px] font-bold leading-[1.28]">API unreachable</h2>
+          <p className="mt-2 text-[15px] text-mist">{error}</p>
+          <p className="mt-4 text-[13px] text-ash">
+            Start the daemon with{" "}
+            <code className="rounded-[12px] bg-graphite px-2.5 py-1 font-mono text-snow">
+              go run ./cmd/relayd
+            </code>{" "}
+            and refresh.
           </p>
         </div>
       ) : (
         <>
           {stats && <StatsBar stats={stats} />}
-          <nav className="mb-4 flex flex-wrap gap-2">
+
+          <nav className="mb-6 flex flex-wrap items-center gap-2">
             {FILTERS.map((filter) => {
               const isActive = (active ?? "all") === filter;
               return (
                 <Link
                   key={filter}
                   href={filter === "all" ? "/" : `/?status=${filter}`}
-                  className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider transition-colors ${
+                  className={`rounded-full px-4 py-1.5 text-[13px] font-normal capitalize transition-colors ${
                     isActive
-                      ? "border-cyan-400/50 bg-cyan-500/15 text-cyan-200"
-                      : "border-white/10 bg-white/[0.02] text-zinc-400 hover:bg-white/[0.06]"
+                      ? "bg-obsidian text-snow"
+                      : "border border-cloud bg-snow text-graphite hover:border-mist"
                   }`}
                 >
                   {filter}
@@ -71,6 +82,7 @@ export default async function ExecutionsPage({
               );
             })}
           </nav>
+
           <ExecutionTable executions={filtered} />
         </>
       )}

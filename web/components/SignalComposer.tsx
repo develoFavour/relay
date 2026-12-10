@@ -31,16 +31,14 @@ export function SignalComposer({ executionId, disabled }: { executionId: string;
 
   return (
     <div>
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-        Send signal
-      </h2>
-      <div className="space-y-2">
+      <h2 className="mb-3 text-[20px] font-semibold text-obsidian">Send signal</h2>
+      <div className="space-y-3">
         <input
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="signal name"
+          placeholder="Signal name"
           disabled={disabled}
-          className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none focus:border-cyan-400/50 disabled:opacity-40"
+          className="w-full rounded-[14px] border border-cloud bg-snow px-4 py-3 text-[14px] text-graphite placeholder:text-ash outline-none transition-colors focus:border-obsidian disabled:bg-[#fafafa] disabled:opacity-50"
         />
         <textarea
           value={payload}
@@ -48,17 +46,17 @@ export function SignalComposer({ executionId, disabled }: { executionId: string;
           rows={5}
           spellCheck={false}
           disabled={disabled}
-          className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-xs outline-none focus:border-cyan-400/50 disabled:opacity-40"
+          className="w-full rounded-[14px] border border-cloud bg-snow px-4 py-3 font-mono text-[13px] text-graphite outline-none transition-colors focus:border-obsidian disabled:bg-[#fafafa] disabled:opacity-50"
         />
         <button
           type="button"
           onClick={() => mutation.mutate()}
           disabled={disabled || mutation.isPending}
-          className="w-full rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-500 px-3 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          className="btn-obsidian w-full px-4 py-3 text-[14px] font-normal disabled:opacity-40"
         >
-          {mutation.isPending ? "Sending…" : "Send"}
+          {mutation.isPending ? "Sending…" : "Send signal"}
         </button>
-        {error && <p className="text-xs text-rose-300">{error}</p>}
+        {error && <p className="text-[13px] text-ember">{error}</p>}
       </div>
     </div>
   );

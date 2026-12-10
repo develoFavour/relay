@@ -1,31 +1,62 @@
 import type { Metadata } from "next";
+import { DM_Sans } from "next/font/google";
 import Link from "next/link";
 import { Providers } from "./providers";
 import "./globals.css";
 
+const dmSans = DM_Sans({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-dm-sans",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "Relay Dashboard",
-  description: "Observability for Relay durable executions",
+  title: "Relay — Durable Execution",
+  description: "Observability and control plane for Relay durable executions",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className="antialiased">
+    <html lang="en" className={dmSans.variable}>
+      <body className="min-h-screen bg-paper text-graphite antialiased">
         <Providers>
-          <header className="sticky top-0 z-20 border-b border-white/10 bg-[#05060f]/80 backdrop-blur">
-            <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
-              <Link href="/" className="font-extrabold tracking-[0.2em] text-cyan-300">
-                ◈ RELAY
+          <header className="sticky top-0 z-20 bg-snow/95 backdrop-blur-sm">
+            <div className="mx-auto flex max-w-[1200px] items-center justify-between px-6 py-4">
+              <Link
+                href="/"
+                className="flex items-center gap-2.5 text-[18px] font-semibold tracking-tight text-obsidian"
+              >
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-[12px] bg-obsidian text-xs font-bold text-snow">
+                  R
+                </span>
+                <span>Relay</span>
               </Link>
-              <nav className="flex gap-5 text-sm font-semibold text-zinc-400">
-                <Link href="/" className="hover:text-zinc-100">
+
+              <nav className="hidden items-center gap-8 text-[14px] font-normal text-graphite sm:flex">
+                <Link href="/" className="transition-colors hover:text-obsidian">
                   Executions
                 </Link>
+                <Link href="/?status=running" className="transition-colors hover:text-obsidian">
+                  Active
+                </Link>
+                <Link href="/?status=failed" className="transition-colors hover:text-obsidian">
+                  Failed
+                </Link>
               </nav>
+
+              <div className="flex items-center gap-2">
+                <Link
+                  href="/"
+                  className="btn-obsidian inline-flex items-center gap-2 !rounded-full px-4 py-2 text-[14px] font-normal"
+                >
+                  <span>Control Plane</span>
+                </Link>
+              </div>
             </div>
           </header>
-          <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+
+          <main className="mx-auto max-w-[1200px] px-6 py-12 sm:py-16">{children}</main>
         </Providers>
       </body>
     </html>
