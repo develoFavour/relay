@@ -110,7 +110,38 @@ const PREVIEW_EVENTS = [
 
 export default function LandingPage() {
   return (
-    <div>
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-20 border-b border-cloud bg-snow/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between px-6 py-4">
+          <Link
+            href="/"
+            className="flex items-center gap-2.5 text-[18px] font-semibold tracking-tight text-obsidian"
+          >
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-[12px] bg-obsidian text-xs font-bold text-snow">
+              R
+            </span>
+            <span>Relay</span>
+          </Link>
+
+          <nav className="hidden items-center gap-8 text-[14px] font-normal text-graphite sm:flex">
+            <Link href="/dashboard" className="transition-colors hover:text-obsidian">
+              Dashboard
+            </Link>
+            <a href={GITHUB_URL} className="transition-colors hover:text-obsidian">
+              GitHub
+            </a>
+          </nav>
+
+          <Link
+            href="/dashboard"
+            className="btn-obsidian inline-flex items-center gap-2 !rounded-full px-4 py-2 text-[14px] font-normal"
+          >
+            Open dashboard
+          </Link>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1200px] px-6 py-12 sm:py-16">
       {/* Hero */}
       <section className="pt-4 sm:pt-10">
         <div className="flex flex-wrap items-center gap-2">
@@ -369,6 +400,7 @@ cd web && npm install && npm run dev`}</code>
           <span>MIT</span>
         </nav>
       </footer>
+      </main>
     </div>
   );
 }
