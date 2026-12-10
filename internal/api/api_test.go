@@ -13,6 +13,7 @@ import (
 
 	"github.com/develoFavour/relay/examples/hello"
 	"github.com/develoFavour/relay/internal/api"
+	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store/memory"
 	"github.com/develoFavour/relay/internal/worker"
@@ -27,7 +28,7 @@ func newHandler(t *testing.T) http.Handler {
 		t.Fatalf("register example: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{})
+	return api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{Chaos: chaos.New()})
 }
 
 func serve(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -338,6 +339,39 @@ func TestStatsEndpoint(t *testing.T) {
 	}
 	if stats.Data.PendingTasksByKind["workflow"] != 1 {
 		t.Fatalf("pending tasks = %v, want one workflow", stats.Data.PendingTasksByKind)
+	}
+}
+
+func TestChaosEndpoints(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodGet, "/api/v1/chaos", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get chaos status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	rec = serve(t, h, http.MethodPost, "/api/v1/chaos", `{"failActivities":2,"activityDelayMs":100}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set chaos status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		Data struct {
+			FailActivities  int   `json:"failActivities"`
+			ActivityDelayMs int64 `json:"activityDelayMs"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode chaos response: %v", err)
+	}
+	if got.Data.FailActivities != 2 || got.Data.ActivityDelayMs != 100 {
+		t.Fatalf("unexpected chaos state: %+v", got.Data)
+	}
+
+	// Unknown fields are rejected like every other endpoint.
+	rec = serve(t, h, http.MethodPost, "/api/v1/chaos", `{"bogus":1}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid chaos body status = %d, want 400", rec.Code)
 	}
 }
 

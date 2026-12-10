@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store"
@@ -35,6 +36,7 @@ const (
 type Server struct {
 	engine *engine.Engine
 	store  store.Store
+	chaos  *chaos.Controller
 	log    *slog.Logger
 }
 
@@ -42,11 +44,13 @@ type Server struct {
 type Config struct {
 	// AllowedOrigins enables CORS for browser clients when non-empty.
 	AllowedOrigins []string
+	// Chaos enables the chaos control endpoints when non-nil.
+	Chaos *chaos.Controller
 }
 
 // New builds the HTTP handler with all routes and middleware.
 func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.Handler {
-	s := &Server{engine: eng, store: st, log: log}
+	s := &Server{engine: eng, store: st, log: log, chaos: cfg.Chaos}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
@@ -57,6 +61,10 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/v1/executions/{id}/signals/{name}", s.handleSignal)
 	mux.HandleFunc("GET /api/v1/executions/{id}/stream", s.handleStream)
+	if s.chaos != nil {
+		mux.HandleFunc("GET /api/v1/chaos", s.handleGetChaos)
+		mux.HandleFunc("POST /api/v1/chaos", s.handleSetChaos)
+	}
 
 	var handler http.Handler = mux
 	if len(cfg.AllowedOrigins) > 0 {
@@ -249,6 +257,25 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// handleGetChaos reports the current chaos configuration.
+func (s *Server) handleGetChaos(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.chaos.Snapshot())
+}
+
+// handleSetChaos replaces the chaos configuration (demo/dev only).
+func (s *Server) handleSetChaos(w http.ResponseWriter, r *http.Request) {
+	var req chaos.Snapshot
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "request body must be valid JSON: "+err.Error())
+		return
+	}
+	s.chaos.Set(req)
+	writeData(w, http.StatusOK, s.chaos.Snapshot())
 }
 
 // handleStream tails an execution's events over Server-Sent Events: it

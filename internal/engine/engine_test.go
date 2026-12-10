@@ -66,17 +66,21 @@ func newTestEngine(t *testing.T) (*engine.Engine, *memory.Store) {
 }
 
 // newTestEngineWith lets each test register its own workflows and
-// activities on top of a fresh in-memory store.
-func newTestEngineWith(t *testing.T, register func(*engine.Registry)) (*engine.Engine, *memory.Store) {
+// activities, and optionally tune the engine config.
+func newTestEngineWith(t *testing.T, register func(*engine.Registry), tune ...func(*engine.Config)) (*engine.Engine, *memory.Store) {
 	t.Helper()
 
 	st := memory.New()
 	reg := engine.NewRegistry()
 	register(reg)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eng := engine.New(st, reg, log, engine.Config{
+	cfg := engine.Config{
 		Clock: func() time.Time { return time.Unix(0, 0).UTC() },
-	})
+	}
+	for _, fn := range tune {
+		fn(&cfg)
+	}
+	eng := engine.New(st, reg, log, cfg)
 	return eng, st
 }
 
@@ -539,6 +543,93 @@ func TestSignalDoesNotOverwriteWaitingStatus(t *testing.T) {
 
 	drainTasks(t, eng, st)
 	got, err = st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCompleted {
+		t.Fatalf("final status = %s, want completed", got.Status)
+	}
+}
+
+// failingChaos fails the next n activity attempts.
+type failingChaos struct{ fails int }
+
+func (c *failingChaos) BeforeActivity(context.Context) error {
+	if c.fails > 0 {
+		c.fails--
+		return errors.New("injected failure")
+	}
+	return nil
+}
+
+func TestActivityRetriesAfterInjectedFailure(t *testing.T) {
+	t.Parallel()
+
+	var runs int
+	gate := &failingChaos{fails: 1}
+	eng, st := newTestEngineWith(t, func(reg *engine.Registry) {
+		if err := reg.RegisterActivity("flaky", func(context.Context, sdk.ActivityInput) (any, error) {
+			runs++
+			return "ok", nil
+		}); err != nil {
+			t.Fatalf("register activity: %v", err)
+		}
+		if err := reg.RegisterWorkflow("flaky-workflow", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+			var out string
+			if err := ctx.Activity("flaky", nil).Get(&out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		}); err != nil {
+			t.Fatalf("register workflow: %v", err)
+		}
+	}, func(c *engine.Config) { c.Chaos = gate })
+
+	ctx := context.Background()
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "flaky-workflow", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	wfTask, err := st.ClaimTask(ctx, domain.TaskWorkflow, "test", time.Minute)
+	if err != nil || wfTask == nil {
+		t.Fatalf("claim workflow task: %v, %v", wfTask, err)
+	}
+	if err := eng.ProcessWorkflowTask(ctx, *wfTask); err != nil {
+		t.Fatalf("process workflow task: %v", err)
+	}
+	if err := st.CompleteTask(ctx, wfTask.ID); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+
+	actTask, err := st.ClaimTask(ctx, domain.TaskActivity, "test", time.Minute)
+	if err != nil || actTask == nil {
+		t.Fatalf("claim activity task: %v, %v", actTask, err)
+	}
+	if err := eng.ProcessActivityTask(ctx, *actTask); err == nil {
+		t.Fatal("expected the injected failure to surface")
+	}
+	if runs != 0 {
+		t.Fatalf("activity ran %d times despite the injected failure", runs)
+	}
+
+	// The worker would release and retry the task.
+	if err := st.ReleaseTask(ctx, actTask.ID, 0, false); err != nil {
+		t.Fatalf("release task: %v", err)
+	}
+	actTask, err = st.ClaimTask(ctx, domain.TaskActivity, "test", time.Minute)
+	if err != nil || actTask == nil {
+		t.Fatalf("re-claim activity task: %v, %v", actTask, err)
+	}
+	if err := eng.ProcessActivityTask(ctx, *actTask); err != nil {
+		t.Fatalf("retry activity: %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("activity ran %d times, want 1 successful run", runs)
+	}
+
+	drainTasks(t, eng, st)
+	got, err := st.GetExecution(ctx, exec.ID)
 	if err != nil {
 		t.Fatalf("get execution: %v", err)
 	}

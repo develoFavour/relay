@@ -21,6 +21,12 @@ const (
 	defaultMaxAttempts     = 5
 )
 
+// ChaosGate can inject latency or failures before an activity attempt.
+// internal/chaos.Controller implements it; nil disables it.
+type ChaosGate interface {
+	BeforeActivity(ctx context.Context) error
+}
+
 // Config tunes engine behavior. Zero values get sensible defaults.
 type Config struct {
 	// ActivityTimeout bounds a single activity attempt.
@@ -29,6 +35,8 @@ type Config struct {
 	MaxAttempts int
 	// Clock is injectable for deterministic tests.
 	Clock func() time.Time
+	// Chaos injects failures for demos and tests.
+	Chaos ChaosGate
 }
 
 // Engine turns durable tasks into event-log appends.
@@ -182,6 +190,13 @@ func (e *Engine) ProcessActivityTask(ctx context.Context, task domain.Task) erro
 
 	actCtx, cancel := context.WithTimeout(ctx, e.cfg.ActivityTimeout)
 	defer cancel()
+
+	if e.cfg.Chaos != nil {
+		if err := e.cfg.Chaos.BeforeActivity(actCtx); err != nil {
+			// Treated like any transient failure: the worker retries.
+			return err
+		}
+	}
 
 	out, err := fn(actCtx, sdk.ActivityInput{
 		Payload:        payload.Input,

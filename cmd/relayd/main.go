@@ -16,6 +16,7 @@ import (
 	"github.com/develoFavour/relay/examples/hello"
 	"github.com/develoFavour/relay/examples/travel"
 	"github.com/develoFavour/relay/internal/api"
+	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/config"
 	"github.com/develoFavour/relay/internal/engine"
 	"github.com/develoFavour/relay/internal/store/postgres"
@@ -61,7 +62,18 @@ func run() error {
 	if err := travel.Register(registry); err != nil {
 		return fmt.Errorf("register example workflows: %w", err)
 	}
-	eng := engine.New(st, registry, log, engine.Config{ActivityTimeout: cfg.ActivityTimeout})
+	// Create the chaos controller only when enabled: a nil *Controller
+	// stored in the ChaosGate interface would not be nil.
+	var chaosCtl *chaos.Controller
+	if cfg.ChaosEnabled {
+		chaosCtl = chaos.New()
+	}
+
+	engineCfg := engine.Config{ActivityTimeout: cfg.ActivityTimeout}
+	if chaosCtl != nil {
+		engineCfg.Chaos = chaosCtl
+	}
+	eng := engine.New(st, registry, log, engineCfg)
 
 	hostname, _ := os.Hostname()
 	workerID := fmt.Sprintf("%s-%d", hostname, os.Getpid())
@@ -79,9 +91,13 @@ func run() error {
 		pool.Run(ctx)
 	}()
 
+	apiCfg := api.Config{AllowedOrigins: cfg.CORSOrigins}
+	if chaosCtl != nil {
+		apiCfg.Chaos = chaosCtl
+	}
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.New(eng, st, log, api.Config{AllowedOrigins: cfg.CORSOrigins}),
+		Handler:           api.New(eng, st, log, apiCfg),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

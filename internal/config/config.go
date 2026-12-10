@@ -22,6 +22,8 @@ type Config struct {
 	LogLevel        slog.Level
 	// CORSOrigins are browser origins allowed to call the API.
 	CORSOrigins []string
+	// ChaosEnabled exposes the chaos control endpoints.
+	ChaosEnabled bool
 }
 
 // Load reads configuration from the environment, applying dev defaults.
@@ -48,6 +50,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.LogLevel, err = envLogLevel("LOG_LEVEL", slog.LevelInfo); err != nil {
+		return Config{}, err
+	}
+	if cfg.ChaosEnabled, err = envBool("CHAOS_ENABLED", false); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -96,6 +101,18 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 	v, err := time.ParseDuration(raw)
 	if err != nil {
 		return 0, fmt.Errorf("config %s: %w", key, err)
+	}
+	return v, nil
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("config %s: %w", key, err)
 	}
 	return v, nil
 }
