@@ -49,6 +49,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 	s := &Server{engine: eng, store: st, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	mux.HandleFunc("POST /api/v1/executions", s.handleStart)
 	mux.HandleFunc("GET /api/v1/executions", s.handleList)
 	mux.HandleFunc("GET /api/v1/executions/{id}", s.handleGet)
@@ -99,6 +100,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.store.Stats(r.Context())
+	if err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, stats)
 }
 
 type startRequest struct {

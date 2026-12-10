@@ -310,6 +310,37 @@ func TestCORS(t *testing.T) {
 	}
 }
 
+func TestStatsEndpoint(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	// Start one execution so the counts are non-zero.
+	rec := serve(t, h, http.MethodPost, "/api/v1/executions", `{"workflow":"hello","version":1}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body)
+	}
+
+	rec = serve(t, h, http.MethodGet, "/api/v1/stats", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stats status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var stats struct {
+		Data struct {
+			ExecutionsByStatus map[string]int64 `json:"executionsByStatus"`
+			PendingTasksByKind map[string]int64 `json:"pendingTasksByKind"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.Data.ExecutionsByStatus["pending"] != 1 {
+		t.Fatalf("executions by status = %v, want one pending", stats.Data.ExecutionsByStatus)
+	}
+	if stats.Data.PendingTasksByKind["workflow"] != 1 {
+		t.Fatalf("pending tasks = %v, want one workflow", stats.Data.PendingTasksByKind)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	t.Parallel()
 

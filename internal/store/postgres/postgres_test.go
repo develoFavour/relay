@@ -246,6 +246,45 @@ func TestEventsAfter(t *testing.T) {
 	}
 }
 
+func TestStats(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	now := time.Now().UTC()
+	task := domain.Task{
+		ID: uuid.New(), ExecutionID: exec.ID, Kind: domain.TaskWorkflow,
+		Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, exec, events, []domain.Task{task}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	stats, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if stats.ExecutionsByStatus[string(domain.StatusPending)] != 1 {
+		t.Fatalf("executions by status = %v, want one pending", stats.ExecutionsByStatus)
+	}
+	if stats.PendingTasksByKind[string(domain.TaskWorkflow)] != 1 {
+		t.Fatalf("pending tasks = %v, want one workflow", stats.PendingTasksByKind)
+	}
+	if stats.LeasedTasks != 0 {
+		t.Fatalf("leased = %d, want 0", stats.LeasedTasks)
+	}
+
+	if _, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w1", time.Minute); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	stats, err = st.Stats(ctx)
+	if err != nil {
+		t.Fatalf("stats after claim: %v", err)
+	}
+	if stats.LeasedTasks != 1 || len(stats.PendingTasksByKind) != 0 {
+		t.Fatalf("stats after claim = %+v", stats)
+	}
+}
+
 func TestPurgeFinishedTasks(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

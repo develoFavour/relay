@@ -263,6 +263,28 @@ func (s *Store) PurgeFinishedTasks(_ context.Context, before time.Time) (int64, 
 
 func (s *Store) Ping(context.Context) error { return nil }
 
+func (s *Store) Stats(_ context.Context) (domain.Stats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	stats := domain.Stats{
+		ExecutionsByStatus: make(map[string]int64),
+		PendingTasksByKind: make(map[string]int64),
+	}
+	for _, exec := range s.executions {
+		stats.ExecutionsByStatus[string(exec.Status)]++
+	}
+	for _, task := range s.tasks {
+		switch task.Status {
+		case domain.TaskPending:
+			stats.PendingTasksByKind[string(task.Kind)]++
+		case domain.TaskLeased:
+			stats.LeasedTasks++
+		}
+	}
+	return stats, nil
+}
+
 func cloneExecution(e domain.Execution) domain.Execution {
 	e.Input = append([]byte(nil), e.Input...)
 	e.Output = append([]byte(nil), e.Output...)

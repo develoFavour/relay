@@ -51,6 +51,8 @@ type Store interface {
 
 	// Ping checks database reachability.
 	Ping(ctx context.Context) error
+	// Stats returns aggregate execution and queue counts.
+	Stats(ctx context.Context) (domain.Stats, error)
 }
 
 // AppendRequest is one atomic write to an execution's history.
