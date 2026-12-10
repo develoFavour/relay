@@ -5,6 +5,7 @@ export type ExecutionStatus =
   | "running"
   | "waiting"
   | "compensating"
+  | "cancelling"
   | "completed"
   | "failed"
   | "cancelled";
@@ -29,6 +30,7 @@ export type EventType =
   | "TimerStarted"
   | "TimerFired"
   | "SignalReceived"
+  | "WorkflowCancelRequested"
   | "WorkflowCompleted"
   | "WorkflowFailed"
   | "WorkflowCancelled";
