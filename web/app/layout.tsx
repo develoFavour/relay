@@ -34,23 +34,23 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </Link>
 
               <nav className="hidden items-center gap-8 text-[14px] font-normal text-graphite sm:flex">
-                <Link href="/" className="transition-colors hover:text-obsidian">
-                  Executions
+                <Link href="/dashboard" className="transition-colors hover:text-obsidian">
+                  Dashboard
                 </Link>
-                <Link href="/?status=running" className="transition-colors hover:text-obsidian">
+                <Link href="/dashboard?status=running" className="transition-colors hover:text-obsidian">
                   Active
                 </Link>
-                <Link href="/?status=failed" className="transition-colors hover:text-obsidian">
+                <Link href="/dashboard?status=failed" className="transition-colors hover:text-obsidian">
                   Failed
                 </Link>
               </nav>
 
               <div className="flex items-center gap-2">
                 <Link
-                  href="/"
+                  href="/dashboard"
                   className="btn-obsidian inline-flex items-center gap-2 !rounded-full px-4 py-2 text-[14px] font-normal"
                 >
-                  <span>Control Plane</span>
+                  <span>Open dashboard</span>
                 </Link>
               </div>
             </div>

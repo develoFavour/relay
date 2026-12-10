@@ -89,7 +89,7 @@ export function LiveExecution({
       <header className="flex flex-wrap items-end justify-between gap-6">
         <div>
           <Link
-            href="/"
+            href="/dashboard"
             className="inline-flex items-center gap-1.5 rounded-full border border-cloud bg-snow px-3.5 py-1 text-[13px] text-graphite transition-colors hover:border-mist"
           >
             <span>←</span>

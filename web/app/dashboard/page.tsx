@@ -1,0 +1,91 @@
+import Link from "next/link";
+import { ExecutionTable } from "@/components/ExecutionTable";
+import { RefreshControls } from "@/components/RefreshControls";
+import { StatsBar } from "@/components/StatsBar";
+import { api } from "@/lib/api";
+import type { Execution, Stats } from "@/lib/types";
+
+const FILTERS = ["all", "running", "waiting", "compensating", "completed", "failed", "cancelled"] as const;
+
+// The control plane: data is fetched and rendered on the server, filters
+// live in the URL, and RefreshControls only nudges the render.
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ status?: string }>;
+}) {
+  const { status } = await searchParams;
+
+  let executions: Execution[] = [];
+  let error: string | null = null;
+  let stats: Stats | null = null;
+  try {
+    [executions, stats] = await Promise.all([api.listExecutions(), api.getStats()]);
+  } catch (err) {
+    error = err instanceof Error ? err.message : "The API is unreachable";
+  }
+
+  const active = status && status !== "all" ? status : null;
+  const filtered = active ? executions.filter((execution) => execution.status === active) : executions;
+
+  return (
+    <section>
+      <header className="mb-10 flex flex-wrap items-end justify-between gap-6">
+        <div>
+          <span className="inline-flex items-center rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
+            Control plane
+          </span>
+          <h1 className="mt-4 text-[40px] font-semibold leading-[1.12] tracking-normal text-obsidian sm:text-[56px]">
+            Executions
+          </h1>
+          <p className="mt-3 text-[15px] text-steel">
+            {executions.length} execution{executions.length === 1 ? "" : "s"} recorded in the event log
+          </p>
+        </div>
+        <RefreshControls />
+      </header>
+
+      {error ? (
+        <div className="rounded-[36px] bg-slate p-7 text-snow">
+          <span className="inline-flex items-center rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
+            Offline
+          </span>
+          <h2 className="mt-4 text-[32px] font-bold leading-[1.28]">API unreachable</h2>
+          <p className="mt-2 text-[15px] text-mist">{error}</p>
+          <p className="mt-4 text-[13px] text-ash">
+            Start the daemon with{" "}
+            <code className="rounded-[12px] bg-graphite px-2.5 py-1 font-mono text-snow">
+              go run ./cmd/relayd
+            </code>{" "}
+            and refresh.
+          </p>
+        </div>
+      ) : (
+        <>
+          {stats && <StatsBar stats={stats} />}
+
+          <nav className="mb-6 flex flex-wrap items-center gap-2">
+            {FILTERS.map((filter) => {
+              const isActive = (active ?? "all") === filter;
+              return (
+                <Link
+                  key={filter}
+                  href={filter === "all" ? "/dashboard" : `/dashboard?status=${filter}`}
+                  className={`rounded-full px-4 py-1.5 text-[13px] font-normal capitalize transition-colors ${
+                    isActive
+                      ? "bg-obsidian text-snow"
+                      : "border border-cloud bg-snow text-graphite hover:border-mist"
+                  }`}
+                >
+                  {filter}
+                </Link>
+              );
+            })}
+          </nav>
+
+          <ExecutionTable executions={filtered} />
+        </>
+      )}
+    </section>
+  );
+}
