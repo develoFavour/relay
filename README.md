@@ -112,6 +112,11 @@ npm install
 npm run dev                     # http://localhost:3000
 ```
 
+- `/` — landing page
+- `/dashboard` — control plane: executions list, status filters, queue stats
+- `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
+  signal/cancel actions, chaos controls
+
 It reads the API from `NEXT_PUBLIC_API_URL` (browser) and `API_URL` (server),
 defaulting to `http://localhost:8080`. The API allows the dashboard origin via
 `CORS_ORIGINS` (default `http://localhost:3000`).
