@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { ExecutionTable } from "@/components/ExecutionTable";
 import { RefreshControls } from "@/components/RefreshControls";
+import { StatsBar } from "@/components/StatsBar";
 import { api } from "@/lib/api";
-import type { Execution } from "@/lib/types";
+import type { Execution, Stats } from "@/lib/types";
 
 const FILTERS = ["all", "running", "waiting", "compensating", "completed", "failed", "cancelled"] as const;
 
@@ -17,8 +18,9 @@ export default async function ExecutionsPage({
 
   let executions: Execution[] = [];
   let error: string | null = null;
+  let stats: Stats | null = null;
   try {
-    executions = await api.listExecutions();
+    [executions, stats] = await Promise.all([api.listExecutions(), api.getStats()]);
   } catch (err) {
     error = err instanceof Error ? err.message : "The API is unreachable";
   }
@@ -50,6 +52,7 @@ export default async function ExecutionsPage({
         </div>
       ) : (
         <>
+          {stats && <StatsBar stats={stats} />}
           <nav className="mb-4 flex flex-wrap gap-2">
             {FILTERS.map((filter) => {
               const isActive = (active ?? "all") === filter;

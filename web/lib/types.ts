@@ -46,3 +46,14 @@ export interface ExecutionEvent {
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }
+
+export interface Stats {
+  executionsByStatus: Record<string, number>;
+  pendingTasksByKind: Record<string, number>;
+  leasedTasks: number;
+}
+
+export interface ChaosState {
+  failActivities: number;
+  activityDelayMs: number;
+}

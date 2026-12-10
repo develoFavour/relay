@@ -1,4 +1,4 @@
-import type { Execution, ExecutionEvent } from "./types";
+import type { ChaosState, Execution, ExecutionEvent, Stats } from "./types";
 
 // apiBase resolves the API URL for both runtimes: the server can use an
 // internal address (API_URL), the browser needs the public one.
@@ -51,6 +51,10 @@ export const api = {
   listExecutions: () => request<Execution[]>("/api/v1/executions"),
   getExecution: (id: string) => request<Execution>(`/api/v1/executions/${id}`),
   getEvents: (id: string) => request<ExecutionEvent[]>(`/api/v1/executions/${id}/events`),
+  getStats: () => request<Stats>("/api/v1/stats"),
+  getChaos: () => request<ChaosState>("/api/v1/chaos"),
+  setChaos: (state: ChaosState) =>
+    request<ChaosState>("/api/v1/chaos", { method: "POST", body: JSON.stringify(state) }),
   cancel: (id: string, reason?: string) =>
     request<Execution>(`/api/v1/executions/${id}/cancel`, {
       method: "POST",

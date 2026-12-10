@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { deriveExecution } from "@/lib/derive";
@@ -8,6 +8,7 @@ import { formatDuration, formatTime } from "@/lib/format";
 import type { Execution, ExecutionEvent } from "@/lib/types";
 import { useExecutionStream, type StreamState } from "@/lib/useExecutionStream";
 import { CancelButton } from "./CancelButton";
+import { ChaosPanel } from "./ChaosPanel";
 import { DAGView } from "./DAGView";
 import { EventTimeline } from "./EventTimeline";
 import { SignalComposer } from "./SignalComposer";
@@ -22,6 +23,7 @@ const STREAM_LABEL: Record<StreamState, { text: string; dot: string }> = {
 
 // LiveExecution is the client island of the detail page: it hydrates with
 // server-rendered data, then keeps itself current from the SSE stream.
+// The replay scrubber is a pure view over the events already received.
 export function LiveExecution({
   executionId,
   initialExecution,
@@ -32,6 +34,8 @@ export function LiveExecution({
   initialEvents: ExecutionEvent[];
 }) {
   const queryClient = useQueryClient();
+  // null means "live"; a number is how many events to replay.
+  const [replayCount, setReplayCount] = useState<number | null>(null);
 
   const execution = useQuery({
     queryKey: ["execution", executionId],
@@ -62,13 +66,22 @@ export function LiveExecution({
   }, [queryClient, executionId]);
 
   const streamState = useExecutionStream(executionId, { onEvent, onEnd });
+
+  const total = events.data.length;
+  const effectiveCount = replayCount === null ? total : Math.min(replayCount, total);
+  const replaying = effectiveCount < total;
+  const visibleEvents = useMemo(
+    () => events.data.slice(0, effectiveCount),
+    [events.data, effectiveCount],
+  );
   const view = useMemo(
-    () => deriveExecution(execution.data, events.data),
-    [execution.data, events.data],
+    () => deriveExecution(execution.data, visibleEvents),
+    [execution.data, visibleEvents],
   );
 
-  const terminal = ["completed", "failed", "cancelled"].includes(view.status);
+  const terminal = ["completed", "failed", "cancelled"].includes(execution.data.status);
   const indicator = STREAM_LABEL[streamState];
+  const lastVisibleSeq = visibleEvents.at(-1)?.seq ?? 0;
 
   return (
     <div className="space-y-6">
@@ -98,15 +111,55 @@ export function LiveExecution({
 
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
         <div className="space-y-6">
-          <section className="h-[380px] overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02]">
-            <DAGView steps={view.steps} />
+          <section className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02]">
+            <div className="flex flex-wrap items-center gap-3 border-b border-white/5 px-3 py-2 text-xs text-zinc-400">
+              <button
+                type="button"
+                onClick={() => setReplayCount(null)}
+                disabled={!replaying}
+                className={`rounded-lg px-2.5 py-1 font-semibold uppercase tracking-wider transition-colors ${
+                  replaying
+                    ? "bg-white/5 text-zinc-300 hover:bg-white/10"
+                    : "bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                ● Live
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={total}
+                value={effectiveCount}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setReplayCount(next >= total ? null : next);
+                }}
+                aria-label="Replay position"
+                className="min-w-[120px] flex-1 accent-cyan-400"
+              />
+              <span className="tabular-nums">
+                {effectiveCount}/{total} events
+              </span>
+              {replaying && (
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                  REPLAY
+                </span>
+              )}
+            </div>
+            <div className="h-[340px]">
+              <DAGView steps={view.steps} />
+            </div>
           </section>
 
           <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">
               Event timeline
             </h2>
-            <EventTimeline events={events.data} />
+            <EventTimeline
+              events={events.data}
+              upToSeq={replaying ? lastVisibleSeq : undefined}
+              onSelect={(seq) => setReplayCount(seq >= total ? null : seq)}
+            />
           </section>
         </div>
 
@@ -132,6 +185,10 @@ export function LiveExecution({
           <section className="space-y-6 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
             <SignalComposer executionId={executionId} disabled={terminal} />
             <CancelButton executionId={executionId} disabled={terminal} />
+          </section>
+
+          <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+            <ChaosPanel />
           </section>
         </aside>
       </div>
