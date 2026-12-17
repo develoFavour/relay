@@ -117,15 +117,25 @@ npm run dev                     # http://localhost:3000
 - `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
   signal/cancel actions, chaos controls
 
-It reads the API from `NEXT_PUBLIC_API_URL` (browser) and `API_URL` (server),
-defaulting to `http://localhost:8080`. The API allows the dashboard origin via
-`CORS_ORIGINS` (default `http://localhost:3000`).
+It reads the API from `API_URL`, defaulting to `http://localhost:8080`.
+Every API call goes through the dashboard's same-origin BFF proxy
+(`/api/relay/*`), which forwards the session cookie to the Go API; the API
+never has to be reachable from the browser.
+
+The control plane is gated by a real session: `/signin` exchanges the seeded
+admin credentials for a session token stored in an HttpOnly cookie
+(`relay_session`). The session slides on activity and expires absolutely after
+`SESSION_ABSOLUTE_TTL`. Machine clients (CLI, scripts) authenticate with
+`Authorization: Bearer $RELAY_API_TOKEN` instead.
 
 ## API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET`  | `/api/v1/health` | Liveness + database reachability |
+| `POST` | `/api/v1/auth/login` | Exchange email/password for a session token |
+| `POST` | `/api/v1/auth/logout` | Revoke the current session |
+| `GET`  | `/api/v1/auth/me` | Current principal (session or token) |
 | `POST` | `/api/v1/executions` | Start an execution |
 | `GET`  | `/api/v1/executions` | List recent executions |
 | `GET`  | `/api/v1/executions/{id}` | Execution status + output |
@@ -136,6 +146,11 @@ defaulting to `http://localhost:8080`. The API allows the dashboard origin via
 | `GET`  | `/api/v1/stats` | Execution and queue counts |
 | `GET`  | `/api/v1/chaos` | Current chaos configuration (when enabled) |
 | `POST` | `/api/v1/chaos` | Inject failures/latency (when enabled) |
+
+All requests except `/api/v1/health` and `/api/v1/auth/login` require either a
+session cookie (`relay_session`) or `Authorization: Bearer $RELAY_API_TOKEN`.
+Cookie-authenticated mutations from an `Origin` outside `CORS_ORIGINS` are
+rejected with `403`.
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
@@ -156,7 +171,8 @@ go run ./cmd/relay-cli health
 ```
 
 The API URL defaults to `$RELAY_API_URL` or `http://localhost:8080` and can be
-overridden with `-api URL`.
+overridden with `-api URL`. When the API requires authentication, export
+`RELAY_API_TOKEN`; the CLI sends it as a bearer token.
 
 ## Configuration
 
@@ -174,6 +190,11 @@ All environment variables are optional for local development; see `.env.example`
 | `LOG_LEVEL` | `info` |
 | `CORS_ORIGINS` | `http://localhost:3000` |
 | `CHAOS_ENABLED` | `false` |
+| `RELAY_API_TOKEN` | _(empty: bearer auth disabled)_ |
+| `ADMIN_EMAIL` | _(empty: no admin seeded)_ |
+| `ADMIN_PASSWORD` | _(empty: no admin seeded)_ |
+| `SESSION_TTL` | `24h` |
+| `SESSION_ABSOLUTE_TTL` | `720h` |
 
 ## Testing
 
