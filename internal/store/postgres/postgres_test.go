@@ -206,6 +206,51 @@ func TestAppendDeduplicatesByKey(t *testing.T) {
 	}
 }
 
+// The dedup ledger entry lives in the same transaction as the event append,
+// so an optimistic conflict must not consume the key.
+func TestAppendDedupRollsBackOnConflict(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	exec, events := newExecution(t)
+	if err := st.CreateExecution(ctx, exec, events, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	payload, err := domain.EncodePayload(domain.ActivityCompleted{Name: "a"})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	req := store.AppendRequest{
+		ExecutionID: exec.ID,
+		ExpectedSeq: 0, // stale: current_seq is 1
+		DedupKey:    "dedup-key-rollback",
+		Events: []domain.Event{{
+			ExecutionID: exec.ID, Type: domain.EventActivityCompleted,
+			Payload: payload, CreatedAt: time.Now(),
+		}},
+	}
+	if _, err := st.AppendEvents(ctx, req); !errors.Is(err, domain.ErrConcurrentUpdate) {
+		t.Fatalf("stale append error = %v, want ErrConcurrentUpdate", err)
+	}
+
+	req.ExpectedSeq = 1
+	if _, err := st.AppendEvents(ctx, req); err != nil {
+		t.Fatalf("retry with the same key: %v", err)
+	}
+	req.ExpectedSeq = 2
+	if _, err := st.AppendEvents(ctx, req); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate append error = %v, want ErrDuplicate", err)
+	}
+
+	history, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history has %d events, want 2", len(history))
+	}
+}
+
 func TestEventsAfter(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

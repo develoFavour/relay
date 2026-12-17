@@ -125,14 +125,14 @@ func (s *Store) AppendEvents(_ context.Context, req store.AppendRequest) (int64,
 	if !ok {
 		return 0, domain.ErrNotFound
 	}
+	if exec.CurrentSeq != req.ExpectedSeq {
+		return 0, domain.ErrConcurrentUpdate
+	}
 	if req.DedupKey != "" {
 		if _, exists := s.activityResults[req.DedupKey]; exists {
 			return 0, domain.ErrDuplicate
 		}
 		s.activityResults[req.DedupKey] = struct{}{}
-	}
-	if exec.CurrentSeq != req.ExpectedSeq {
-		return 0, domain.ErrConcurrentUpdate
 	}
 
 	seq := exec.CurrentSeq
