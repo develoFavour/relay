@@ -17,6 +17,11 @@ queue, worker pool, HTTP API, and an example workflow. Weeks 2–6 added leases 
 timers, signals, sagas, cancellation with compensation, the CLI, the live Next.js dashboard,
 and session authentication behind a BFF proxy. See [Roadmap](#roadmap).
 
+**Live demo:** dashboard at [relay-five-henna.vercel.app](https://relay-five-henna.vercel.app)
+(API at `relay-api-fos6.onrender.com`). Both run on free tiers; the Render instance
+sleeps after inactivity, so the first request can take ~50 s to wake. Demo
+credentials are kept out of the repository.
+
 ## How it works
 
 ```
