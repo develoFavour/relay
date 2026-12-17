@@ -41,18 +41,26 @@ func (s ExecutionStatus) CanTransitionTo(next ExecutionStatus) bool {
 	}
 	switch s {
 	case StatusPending:
-		return next == StatusRunning || next == StatusCancelling || next == StatusCancelled
+		// The first workflow task decides the state directly: it may run,
+		// wait on a timer or signal, compensate, complete, fail, or the
+		// execution may be cancelled before that task ever runs.
+		return true
 	case StatusRunning:
 		return next == StatusWaiting || next == StatusCompensating ||
 			next == StatusCancelling || next == StatusCompleted ||
 			next == StatusFailed || next == StatusCancelled
 	case StatusWaiting:
-		return next == StatusRunning || next == StatusCancelling || next == StatusCancelled
+		// Resuming from a signal or timer can reach any outcome directly.
+		return next == StatusRunning || next == StatusCompensating ||
+			next == StatusCancelling || next == StatusCompleted ||
+			next == StatusFailed || next == StatusCancelled
 	case StatusCompensating:
 		return next == StatusFailed || next == StatusCompleted ||
 			next == StatusCancelling || next == StatusCancelled
 	case StatusCancelling:
 		// Compensation may still run before the execution is cancelled.
+		// Forward work does not reopen the execution: only compensation
+		// or final cancellation are allowed.
 		return next == StatusCompensating || next == StatusCancelled
 	default:
 		return false // terminal states never move
