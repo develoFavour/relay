@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -112,9 +113,20 @@ func (p *Pool) handle(ctx context.Context, task domain.Task) {
 }
 
 // runTask executes one task while a heartbeat keeps its lease alive.
-func (p *Pool) runTask(ctx context.Context, task domain.Task) error {
+// Workflow and activity code is user code; a panic is recovered here and
+// turned into a task failure so one buggy workflow cannot crash the process.
+func (p *Pool) runTask(ctx context.Context, task domain.Task) (err error) {
 	stop := p.heartbeat(ctx, task.ID)
 	defer stop()
+
+	defer func() {
+		if r := recover(); r != nil {
+			p.log.Error("task panicked",
+				"kind", task.Kind, "task", task.ID, "execution", task.ExecutionID,
+				"panic", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("panic while processing %s task: %v", task.Kind, r)
+		}
+	}()
 
 	switch task.Kind {
 	case domain.TaskWorkflow:

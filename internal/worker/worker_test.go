@@ -15,6 +15,7 @@ import (
 	"github.com/develoFavour/relay/internal/store/memory"
 	"github.com/develoFavour/relay/internal/worker"
 	"github.com/develoFavour/relay/sdk"
+	"github.com/google/uuid"
 )
 
 // TestPoolCompletesWorkflow runs the real worker loops against the
@@ -196,4 +197,84 @@ func TestHeartbeatKeepsLongActivityLeased(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("execution did not complete within the deadline")
+}
+
+// TestPoolSurvivesPanics proves that a panic in workflow or activity code
+// becomes a failed task/execution instead of terminating the worker process.
+func TestPoolSurvivesPanics(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := reg.RegisterActivity("panic.activity", func(context.Context, sdk.ActivityInput) (any, error) {
+		panic("activity exploded")
+	}); err != nil {
+		t.Fatalf("register activity: %v", err)
+	}
+	if err := reg.RegisterWorkflow("panic-activity", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+		return nil, ctx.Activity("panic.activity", nil).Get(nil)
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+	if err := reg.RegisterWorkflow("panic-workflow", 1, func(*sdk.Context, json.RawMessage) (any, error) {
+		panic("workflow exploded")
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+	if err := reg.RegisterWorkflow("healthy", 1, func(*sdk.Context, json.RawMessage) (any, error) {
+		return "ok", nil
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.New(st, reg, log, engine.Config{MaxAttempts: 1})
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "panic-worker",
+		Concurrency:  1,
+		Lease:        200 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	waitStatus := func(id uuid.UUID, want domain.ExecutionStatus) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := st.GetExecution(ctx, id)
+			if err != nil {
+				t.Fatalf("get execution: %v", err)
+			}
+			if got.Status == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("execution did not reach %s within the deadline", want)
+	}
+
+	start := func(workflow string) uuid.UUID {
+		t.Helper()
+		exec, err := eng.Start(ctx, engine.StartRequest{Workflow: workflow, Version: 1})
+		if err != nil {
+			t.Fatalf("start %s: %v", workflow, err)
+		}
+		return exec.ID
+	}
+
+	waitStatus(start("panic-activity"), domain.StatusFailed)
+	waitStatus(start("panic-workflow"), domain.StatusFailed)
+
+	// The same pool is still healthy after both panics.
+	waitStatus(start("healthy"), domain.StatusCompleted)
 }
