@@ -162,7 +162,13 @@ func (e *Engine) ProcessWorkflowTask(ctx context.Context, task domain.Task) erro
 }
 
 // markWaiting updates the projection for a workflow blocked on a signal.
+// Only statuses that can legally enter waiting are updated; a stale task
+// replaying compensation while the workflow is compensating must not flip
+// the projection back to waiting.
 func (e *Engine) markWaiting(ctx context.Context, exec domain.Execution) error {
+	if exec.Status == domain.StatusWaiting || !exec.Status.CanTransitionTo(domain.StatusWaiting) {
+		return nil
+	}
 	_, err := e.store.AppendEvents(ctx, store.AppendRequest{
 		ExecutionID: exec.ID,
 		ExpectedSeq: exec.CurrentSeq,
@@ -348,6 +354,10 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, d dec
 		proj   *store.ExecutionProjection
 	)
 	for _, cmd := range d.commands {
+		current := exec.Status
+		if proj != nil {
+			current = proj.Status
+		}
 		switch c := cmd.(type) {
 		case scheduleActivity:
 			payload, err := domain.EncodePayload(domain.ActivityScheduled{
@@ -380,9 +390,16 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, d dec
 			})
 			switch {
 			case c.compensation:
-				proj = &store.ExecutionProjection{Status: domain.StatusCompensating}
-			case proj == nil:
-				proj = &store.ExecutionProjection{Status: domain.StatusRunning}
+				if current.CanTransitionTo(domain.StatusCompensating) {
+					proj = &store.ExecutionProjection{Status: domain.StatusCompensating}
+				}
+			case !d.cancelled && current.CanTransitionTo(domain.StatusRunning):
+				// Forward work after a cancel request does not reopen the
+				// execution: the projection stays cancelling until the
+				// workflow finishes or starts compensating.
+				if current != domain.StatusRunning {
+					proj = &store.ExecutionProjection{Status: domain.StatusRunning}
+				}
 			}
 
 		case startTimer:
@@ -408,7 +425,9 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, d dec
 				IdempotencyKey: fmt.Sprintf("timer:%s:%d", exec.ID, c.index),
 				CreatedAt:      now,
 			})
-			proj = &store.ExecutionProjection{Status: domain.StatusWaiting}
+			if !d.cancelled && current.CanTransitionTo(domain.StatusWaiting) {
+				proj = &store.ExecutionProjection{Status: domain.StatusWaiting}
+			}
 
 		case completeWorkflow:
 			if d.cancelled {
