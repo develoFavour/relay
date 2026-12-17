@@ -1,0 +1,23 @@
+# Version control and CI
+.git
+.github
+
+# Local build output
+bin
+coverage.out
+coverage.html
+
+# Dashboard is deployed separately to Vercel
+web
+
+# Docs and local configuration are not needed in the image
+docs
+*.md
+.env
+.env*.local
+
+# Local editor/OS noise
+.idea
+.vscode
+.DS_Store
+Thumbs.db
