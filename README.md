@@ -13,7 +13,9 @@ behind Temporal, Cadence, and Step Functions, small enough to read in an afterno
 ## Status
 
 Week 1 foundation: event-sourced execution, deterministic replay, a Postgres-backed task
-queue, worker pool, HTTP API, and an example workflow. See [Roadmap](#roadmap).
+queue, worker pool, HTTP API, and an example workflow. Weeks 2–6 added leases and retries,
+timers, signals, sagas, cancellation with compensation, the CLI, the live Next.js dashboard,
+and session authentication behind a BFF proxy. See [Roadmap](#roadmap).
 
 ## How it works
 
@@ -180,7 +182,7 @@ All environment variables are optional for local development; see `.env.example`
 
 | Variable | Default |
 | --- | --- |
-| `HTTP_ADDR` | `:8080` |
+| `HTTP_ADDR` | `:8080` (`:$PORT` when `PORT` is set) |
 | `DATABASE_URL` | `postgres://relay:relay@localhost:55433/relay?sslmode=disable` |
 | `WORKER_COUNT` | `4` |
 | `LEASE_DURATION` | `30s` |
@@ -195,6 +197,14 @@ All environment variables are optional for local development; see `.env.example`
 | `ADMIN_PASSWORD` | _(empty: no admin seeded)_ |
 | `SESSION_TTL` | `24h` |
 | `SESSION_ABSOLUTE_TTL` | `720h` |
+
+## Deployment
+
+The API ships as a single Docker image from the root `Dockerfile` (static
+binary on distroless); the dashboard deploys to Vercel with one server-side
+`API_URL` variable. [docs/deployment.md](docs/deployment.md) walks through a
+free-tier setup: Neon Postgres, Fly.io (or Render) for `relayd`, and Vercel
+for the dashboard, plus post-deploy checks and operational limits.
 
 ## Testing
 
@@ -221,6 +231,7 @@ CI runs the suite with the race detector against a Postgres service container.
 - [ADR 0004](docs/adr/0004-panic-for-replay-blocking.md) — panic/recover unwinds a blocked replay
 - [ADR 0005](docs/adr/0005-timers-as-delayed-tasks.md) — timers are delayed tasks on the queue
 - [ADR 0006](docs/adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
+- [ADR 0007](docs/adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
 
 ## Roadmap
 
