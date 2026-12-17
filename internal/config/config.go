@@ -37,7 +37,7 @@ type Config struct {
 // Load reads configuration from the environment, applying dev defaults.
 func Load() (Config, error) {
 	cfg := Config{
-		HTTPAddr:    env("HTTP_ADDR", ":8080"),
+		HTTPAddr:    envHTTPAddr(),
 		DatabaseURL: env("DATABASE_URL", "postgres://relay:relay@localhost:55433/relay?sslmode=disable"),
 		CORSOrigins: envList("CORS_ORIGINS", []string{"http://localhost:3000"}),
 	}
@@ -73,6 +73,18 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// envHTTPAddr prefers HTTP_ADDR, then the PORT variable set by most PaaS
+// providers (Render, Heroku, Cloud Run), and falls back to :8080.
+func envHTTPAddr() string {
+	if v := env("HTTP_ADDR", ""); v != "" {
+		return v
+	}
+	if port := env("PORT", ""); port != "" {
+		return ":" + port
+	}
+	return ":8080"
 }
 
 func env(key, fallback string) string {
