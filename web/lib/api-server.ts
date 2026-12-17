@@ -5,8 +5,9 @@ import { SESSION_COOKIE } from "./session";
 
 // Server-side transport for server components: calls the Go API directly
 // and forwards the incoming session cookie. A 401 sends the user to sign in.
-const API_URL =
-  process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
+// Server-side only: the browser talks exclusively to the BFF proxy, so the
+// API origin is never exposed as a NEXT_PUBLIC_ variable.
+const API_URL = process.env.API_URL ?? "http://localhost:8080";
 
 const request: Requester = async <T>(path: string, init?: RequestInit): Promise<T> => {
   const session = (await cookies()).get(SESSION_COOKIE)?.value;
