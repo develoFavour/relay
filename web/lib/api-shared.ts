@@ -1,0 +1,63 @@
+import type { ChaosState, Execution, ExecutionEvent, Stats } from "./types";
+
+// ApiError carries the API's error envelope in a typed form.
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+// Requester performs one API call. The browser and the server implement it
+// differently (BFF proxy vs direct call with the session cookie).
+export type Requester = <T>(path: string, init?: RequestInit) => Promise<T>;
+
+export interface Me {
+  kind: string;
+  user?: { id: string; email: string };
+  expiresAt?: string;
+  absoluteExpiresAt?: string;
+}
+
+// createApi defines the endpoint surface once; transports only differ in
+// how a request is sent.
+export function createApi(request: Requester) {
+  return {
+    me: () => request<Me>("/auth/me"),
+    listExecutions: () => request<Execution[]>("/executions"),
+    getExecution: (id: string) => request<Execution>(`/executions/${id}`),
+    getEvents: (id: string) => request<ExecutionEvent[]>(`/executions/${id}/events`),
+    getStats: () => request<Stats>("/stats"),
+    getChaos: () => request<ChaosState>("/chaos"),
+    setChaos: (state: ChaosState) =>
+      request<ChaosState>("/chaos", { method: "POST", body: JSON.stringify(state) }),
+    cancel: (id: string, reason?: string) =>
+      request<Execution>(`/executions/${id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }),
+    signal: (id: string, name: string, payload: unknown) =>
+      request<{ status: string }>(`/executions/${id}/signals/${encodeURIComponent(name)}`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+  };
+}
+
+export function parseBody(raw: string): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function toApiError(status: number, body: unknown): ApiError {
+  const err = (body as { error?: { code: string; message: string } } | null)?.error;
+  return new ApiError(status, err?.code ?? "http_error", err?.message ?? `request failed (${status})`);
+}

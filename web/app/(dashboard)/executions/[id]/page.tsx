@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { LiveExecution } from "@/components/LiveExecution";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError } from "@/lib/api-server";
 
 // The detail page renders on the server first, then hands off to the live
 // island for streaming updates.

@@ -12,7 +12,8 @@ export interface StreamHandlers {
   onEnd?: () => void;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
+// Streams through the dashboard BFF so the session cookie stays first-party.
+const STREAM_BASE = "/api/relay";
 
 // useExecutionStream subscribes to an execution's SSE stream and reports
 // the connection state for the UI indicator.
@@ -26,7 +27,7 @@ export function useExecutionStream(executionId: string, handlers: StreamHandlers
   });
 
   useEffect(() => {
-    const source = new EventSource(`${API_URL}/api/v1/executions/${executionId}/stream`);
+    const source = new EventSource(`${STREAM_BASE}/executions/${executionId}/stream`);
     setState("connecting");
 
     source.onopen = () => setState("live");

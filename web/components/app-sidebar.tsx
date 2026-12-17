@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   Clock,
   ExternalLink,
   LayoutDashboard,
+  LogOut,
 } from "lucide-react";
 import {
   Sidebar,
@@ -35,14 +36,26 @@ const NAV = [
   { label: "Failed", href: "/dashboard?status=failed", icon: AlertTriangle, status: "failed" },
 ] as const;
 
-export function AppSidebar() {
+export function AppSidebar({ userEmail }: { userEmail?: string }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
   // Read the status filter from the URL after hydration (useSearchParams
   // would suspend the client render and mismatch the server HTML).
   const [activeStatus, setActiveStatus] = useState<string | null>(null);
   useEffect(() => {
     setActiveStatus(new URLSearchParams(window.location.search).get("status"));
   }, [pathname]);
+
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.push("/signin");
+      router.refresh();
+    }
+  }
 
   return (
     <Sidebar>
@@ -88,6 +101,11 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter>
+        {userEmail && (
+          <div className="truncate px-2 pb-1 text-[12px] text-fog" title={userEmail}>
+            {userEmail}
+          </div>
+        )}
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton asChild tooltip="GitHub">
@@ -95,6 +113,12 @@ export function AppSidebar() {
                 <ExternalLink />
                 <span>Source code</span>
               </a>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton onClick={signOut} disabled={signingOut} tooltip="Sign out">
+              <LogOut />
+              <span>{signingOut ? "Signing out…" : "Sign out"}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

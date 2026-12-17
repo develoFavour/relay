@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ExecutionTable } from "@/components/ExecutionTable";
 import { RefreshControls } from "@/components/RefreshControls";
 import { StatsBar } from "@/components/StatsBar";
-import { api } from "@/lib/api";
+import { api } from "@/lib/api-server";
 import type { Execution, Stats } from "@/lib/types";
 
 const FILTERS = ["all", "running", "waiting", "compensating", "completed", "failed", "cancelled"] as const;
