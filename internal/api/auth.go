@@ -1,0 +1,171 @@
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/develoFavour/relay/internal/auth"
+	"github.com/develoFavour/relay/internal/domain"
+)
+
+// SessionCookieName is the cookie carrying a dashboard session token.
+// The dashboard BFF sets it and forwards it to this API.
+const SessionCookieName = "relay_session"
+
+// principal is the authenticated caller of a request.
+type principal struct {
+	kind    string // "session" or "token"
+	session domain.Session
+}
+
+type principalKey struct{}
+
+func withPrincipal(ctx context.Context, p principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
+}
+
+func principalFrom(ctx context.Context) (principal, bool) {
+	p, ok := ctx.Value(principalKey{}).(principal)
+	return p, ok
+}
+
+// requireAuth guards the API surface. Health and login stay public.
+// It accepts either a dashboard session cookie or a machine bearer token.
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/health", "POST /api/v1/auth/login":
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Machine clients (CLI, scripts) present a bearer token.
+		if s.apiToken != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(s.apiToken)) == 1 {
+				next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{kind: "token"})))
+				return
+			}
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid API token")
+			return
+		}
+
+		// The dashboard presents a session cookie.
+		if cookie, err := r.Cookie(SessionCookieName); err == nil && s.auth != nil {
+			session, err := s.auth.Authenticate(r.Context(), cookie.Value)
+			if err == nil {
+				// Cookie-authenticated mutations must come from an allowed
+				// origin: defense in depth on top of SameSite.
+				if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.originAllowed(r) {
+					writeError(w, http.StatusForbidden, "forbidden", "origin not allowed")
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{kind: "session", session: session})))
+				return
+			}
+		}
+
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+	})
+}
+
+// originAllowed reports whether a browser origin may perform a mutation.
+func (s *Server) originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // not a browser cross-origin request
+	}
+	for _, allowed := range s.allowedOrigins {
+		if origin == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type userResponse struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+}
+
+// handleLogin verifies credentials and returns a session token. It does not
+// set a cookie: the dashboard BFF owns the browser cookie.
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	var req loginRequest
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "request body must be valid JSON: "+err.Error())
+		return
+	}
+
+	result, err := s.auth.Login(r.Context(), req.Email, req.Password, r.UserAgent())
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "email or password is incorrect")
+		return
+	case errors.Is(err, auth.ErrTooManyAttempts):
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many login attempts, try again later")
+		return
+	case err != nil:
+		s.writeEngineError(w, err)
+		return
+	}
+
+	writeData(w, http.StatusOK, map[string]any{
+		"token":             result.Token,
+		"expiresAt":         result.Session.ExpiresAt,
+		"absoluteExpiresAt": result.Session.AbsoluteExpiresAt,
+		"user":              userResponse{ID: result.User.ID.String(), Email: result.User.Email},
+	})
+}
+
+// handleLogout revokes the session in the cookie. Always 204: logging out
+// should never fail from the caller's point of view.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	var token string
+	if cookie, err := r.Cookie(SessionCookieName); err == nil {
+		token = cookie.Value
+	}
+	if err := s.auth.Logout(r.Context(), token); err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleMe describes the authenticated caller.
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	p, ok := principalFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if p.kind == "token" {
+		writeData(w, http.StatusOK, map[string]any{"kind": "token"})
+		return
+	}
+
+	user, err := s.auth.UserByID(r.Context(), p.session.UserID)
+	if err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]any{
+		"kind":              "session",
+		"user":              userResponse{ID: user.ID.String(), Email: user.Email},
+		"expiresAt":         p.session.ExpiresAt,
+		"absoluteExpiresAt": p.session.AbsoluteExpiresAt,
+	})
+}

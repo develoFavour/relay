@@ -83,6 +83,29 @@ func TestStartGetSignalCancel(t *testing.T) {
 	}
 }
 
+func TestBearerToken(t *testing.T) {
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register example: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{
+		APIToken: "cli-token",
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("RELAY_API_TOKEN", "cli-token")
+	if code, _, errOut := run(t, srv, "list"); code != 0 {
+		t.Fatalf("authenticated list exit = %d, stderr = %s", code, errOut)
+	}
+
+	t.Setenv("RELAY_API_TOKEN", "wrong-token")
+	if code, _, _ := run(t, srv, "list"); code != 1 {
+		t.Fatalf("unauthenticated list exit = %d, want 1", code)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	t.Parallel()
 

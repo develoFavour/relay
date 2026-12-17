@@ -16,6 +16,7 @@ import (
 	"github.com/develoFavour/relay/examples/hello"
 	"github.com/develoFavour/relay/examples/travel"
 	"github.com/develoFavour/relay/internal/api"
+	"github.com/develoFavour/relay/internal/auth"
 	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/config"
 	"github.com/develoFavour/relay/internal/engine"
@@ -75,6 +76,20 @@ func run() error {
 	}
 	eng := engine.New(st, registry, log, engineCfg)
 
+	authSvc := auth.New(st, auth.Config{
+		SessionTTL:  cfg.SessionTTL,
+		AbsoluteTTL: cfg.SessionAbsoluteTTL,
+	})
+	if cfg.AdminEmail != "" && cfg.AdminPassword != "" {
+		if _, err := authSvc.EnsureUser(ctx, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+			return fmt.Errorf("seed admin user: %w", err)
+		}
+		log.Info("admin account ready", "email", cfg.AdminEmail)
+	}
+	if cfg.APIToken == "" && cfg.AdminPassword == "" {
+		log.Warn("no RELAY_API_TOKEN and no ADMIN_PASSWORD: the API is locked except for /health")
+	}
+
 	hostname, _ := os.Hostname()
 	workerID := fmt.Sprintf("%s-%d", hostname, os.Getpid())
 	pool := worker.New(st, eng, log, worker.Config{
@@ -91,7 +106,11 @@ func run() error {
 		pool.Run(ctx)
 	}()
 
-	apiCfg := api.Config{AllowedOrigins: cfg.CORSOrigins}
+	apiCfg := api.Config{
+		AllowedOrigins: cfg.CORSOrigins,
+		Auth:           authSvc,
+		APIToken:       cfg.APIToken,
+	}
 	if chaosCtl != nil {
 		apiCfg.Chaos = chaosCtl
 	}

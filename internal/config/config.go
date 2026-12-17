@@ -24,6 +24,14 @@ type Config struct {
 	CORSOrigins []string
 	// ChaosEnabled exposes the chaos control endpoints.
 	ChaosEnabled bool
+	// APIToken authenticates machine clients (empty disables bearer auth).
+	APIToken string
+	// AdminEmail/AdminPassword seed the dashboard account on boot.
+	AdminEmail    string
+	AdminPassword string
+	// SessionTTL is the sliding session lifetime; SessionAbsoluteTTL caps it.
+	SessionTTL         time.Duration
+	SessionAbsoluteTTL time.Duration
 }
 
 // Load reads configuration from the environment, applying dev defaults.
@@ -53,6 +61,15 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ChaosEnabled, err = envBool("CHAOS_ENABLED", false); err != nil {
+		return Config{}, err
+	}
+	cfg.APIToken = env("RELAY_API_TOKEN", "")
+	cfg.AdminEmail = env("ADMIN_EMAIL", "")
+	cfg.AdminPassword = env("ADMIN_PASSWORD", "")
+	if cfg.SessionTTL, err = envDuration("SESSION_TTL", 24*time.Hour); err != nil {
+		return Config{}, err
+	}
+	if cfg.SessionAbsoluteTTL, err = envDuration("SESSION_ABSOLUTE_TTL", 30*24*time.Hour); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

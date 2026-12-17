@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/develoFavour/relay/internal/auth"
 	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
@@ -34,10 +35,13 @@ const (
 
 // Server holds the HTTP dependencies.
 type Server struct {
-	engine *engine.Engine
-	store  store.Store
-	chaos  *chaos.Controller
-	log    *slog.Logger
+	engine         *engine.Engine
+	store          store.Store
+	chaos          *chaos.Controller
+	auth           *auth.Service
+	apiToken       string
+	allowedOrigins []string
+	log            *slog.Logger
 }
 
 // Config tunes the HTTP server.
@@ -46,11 +50,23 @@ type Config struct {
 	AllowedOrigins []string
 	// Chaos enables the chaos control endpoints when non-nil.
 	Chaos *chaos.Controller
+	// Auth enables session authentication when non-nil.
+	Auth *auth.Service
+	// APIToken authenticates machine clients via a bearer token.
+	APIToken string
 }
 
 // New builds the HTTP handler with all routes and middleware.
 func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.Handler {
-	s := &Server{engine: eng, store: st, log: log, chaos: cfg.Chaos}
+	s := &Server{
+		engine:         eng,
+		store:          st,
+		log:            log,
+		chaos:          cfg.Chaos,
+		auth:           cfg.Auth,
+		apiToken:       cfg.APIToken,
+		allowedOrigins: cfg.AllowedOrigins,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
@@ -61,12 +77,20 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 	mux.HandleFunc("POST /api/v1/executions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/v1/executions/{id}/signals/{name}", s.handleSignal)
 	mux.HandleFunc("GET /api/v1/executions/{id}/stream", s.handleStream)
+	if s.auth != nil {
+		mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+		mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+		mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
+	}
 	if s.chaos != nil {
 		mux.HandleFunc("GET /api/v1/chaos", s.handleGetChaos)
 		mux.HandleFunc("POST /api/v1/chaos", s.handleSetChaos)
 	}
 
 	var handler http.Handler = mux
+	if s.auth != nil || s.apiToken != "" {
+		handler = s.requireAuth(handler)
+	}
 	if len(cfg.AllowedOrigins) > 0 {
 		handler = withCORS(cfg.AllowedOrigins, handler)
 	}

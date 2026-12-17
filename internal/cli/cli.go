@@ -33,6 +33,7 @@ commands:
   health                                             check the API
 
 The API URL defaults to $RELAY_API_URL or http://localhost:8080.
+Set $RELAY_API_TOKEN when the API requires authentication.
 `
 
 // Run executes one CLI invocation and returns its exit code.
@@ -52,6 +53,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	a := &app{
 		client: &client{
 			baseURL: strings.TrimRight(*apiURL, "/"),
+			token:   os.Getenv("RELAY_API_TOKEN"),
 			http:    &http.Client{Timeout: 30 * time.Second},
 		},
 		out:    stdout,
@@ -210,6 +212,7 @@ func (a *app) watch(args []string) int {
 		a.fail("watch", err)
 		return 1
 	}
+	a.client.authorize(req)
 	// No client timeout: watching may wait for a human approval for a long time.
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
@@ -339,7 +342,15 @@ func (a *app) printJSON(raw json.RawMessage) int {
 
 type client struct {
 	baseURL string
+	token   string
 	http    *http.Client
+}
+
+// authorize adds the machine-to-machine bearer token when one is configured.
+func (c *client) authorize(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 }
 
 type apiError struct {
@@ -366,6 +377,7 @@ func (c *client) do(ctx context.Context, method, path string, body any) (json.Ra
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	c.authorize(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {

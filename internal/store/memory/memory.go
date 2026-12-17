@@ -20,6 +20,8 @@ type Store struct {
 	events          map[uuid.UUID][]domain.Event
 	tasks           map[uuid.UUID]domain.Task
 	activityResults map[string]struct{}
+	users           map[uuid.UUID]domain.User
+	sessions        map[uuid.UUID]domain.Session
 }
 
 // New returns an empty store.
@@ -29,6 +31,8 @@ func New() *Store {
 		events:          make(map[uuid.UUID][]domain.Event),
 		tasks:           make(map[uuid.UUID]domain.Task),
 		activityResults: make(map[string]struct{}),
+		users:           make(map[uuid.UUID]domain.User),
+		sessions:        make(map[uuid.UUID]domain.Session),
 	}
 }
 
@@ -262,6 +266,105 @@ func (s *Store) PurgeFinishedTasks(_ context.Context, before time.Time) (int64, 
 }
 
 func (s *Store) Ping(context.Context) error { return nil }
+
+// --- auth -------------------------------------------------------------
+
+func (s *Store) CreateUser(_ context.Context, user domain.User) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.users {
+		if existing.Email == user.Email {
+			return domain.ErrDuplicate
+		}
+	}
+	s.users[user.ID] = user
+	return nil
+}
+
+func (s *Store) GetUserByEmail(_ context.Context, email string) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, user := range s.users {
+		if user.Email == email {
+			return user, nil
+		}
+	}
+	return domain.User{}, domain.ErrNotFound
+}
+
+func (s *Store) GetUserByID(_ context.Context, id uuid.UUID) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	user, ok := s.users[id]
+	if !ok {
+		return domain.User{}, domain.ErrNotFound
+	}
+	return user, nil
+}
+
+func (s *Store) CreateSession(_ context.Context, session domain.Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.sessions {
+		if existing.TokenHash == session.TokenHash {
+			return domain.ErrDuplicate
+		}
+	}
+	s.sessions[session.ID] = session
+	return nil
+}
+
+func (s *Store) GetSessionByTokenHash(_ context.Context, tokenHash string) (domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, session := range s.sessions {
+		if session.TokenHash == tokenHash {
+			return session, nil
+		}
+	}
+	return domain.Session{}, domain.ErrNotFound
+}
+
+func (s *Store) TouchSession(_ context.Context, id uuid.UUID, expiresAt, lastSeenAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	session, ok := s.sessions[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	session.ExpiresAt = expiresAt
+	session.LastSeenAt = lastSeenAt
+	s.sessions[id] = session
+	return nil
+}
+
+func (s *Store) DeleteSession(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.sessions, id)
+	return nil
+}
+
+func (s *Store) DeleteExpiredSessions(_ context.Context, before time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+	for id, session := range s.sessions {
+		if session.ExpiresAt.Before(before) || session.AbsoluteExpiresAt.Before(before) {
+			delete(s.sessions, id)
+			n++
+		}
+	}
+	return n, nil
+}
 
 func (s *Store) Stats(_ context.Context) (domain.Stats, error) {
 	s.mu.Lock()

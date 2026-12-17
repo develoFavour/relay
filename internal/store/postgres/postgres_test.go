@@ -35,7 +35,7 @@ func newTestStore(t *testing.T) *postgres.Store {
 	if err := postgres.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `truncate executions cascade`); err != nil {
+	if _, err := pool.Exec(ctx, `truncate executions, users, sessions cascade`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	return postgres.New(pool)
@@ -243,6 +243,59 @@ func TestEventsAfter(t *testing.T) {
 	page, err := st.EventsAfter(ctx, exec.ID, 0, 1)
 	if err != nil || len(page) != 1 || page[0].Seq != 1 {
 		t.Fatalf("EventsAfter(0, limit 1) = %+v, %v", page, err)
+	}
+}
+
+func TestAuthStore(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	user := domain.User{ID: uuid.New(), Email: "a@b.c", PasswordHash: "hash", CreatedAt: now}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := st.CreateUser(ctx, user); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate user error = %v", err)
+	}
+	gotUser, err := st.GetUserByEmail(ctx, "a@b.c")
+	if err != nil || gotUser.ID != user.ID {
+		t.Fatalf("get user = %+v, %v", gotUser, err)
+	}
+	if _, err := st.GetUserByID(ctx, user.ID); err != nil {
+		t.Fatalf("get user by id: %v", err)
+	}
+	if _, err := st.GetUserByEmail(ctx, "missing@b.c"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing user error = %v", err)
+	}
+
+	session := domain.Session{
+		ID: uuid.New(), UserID: user.ID, TokenHash: "token-hash", UserAgent: "test",
+		CreatedAt: now, LastSeenAt: now,
+		ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := st.CreateSession(ctx, session); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	gotSession, err := st.GetSessionByTokenHash(ctx, "token-hash")
+	if err != nil || gotSession.ID != session.ID {
+		t.Fatalf("get session = %+v, %v", gotSession, err)
+	}
+
+	newExpiry := now.Add(2 * time.Hour)
+	if err := st.TouchSession(ctx, session.ID, newExpiry, now.Add(time.Minute)); err != nil {
+		t.Fatalf("touch session: %v", err)
+	}
+	gotSession, err = st.GetSessionByTokenHash(ctx, "token-hash")
+	if err != nil || !gotSession.ExpiresAt.Equal(newExpiry) {
+		t.Fatalf("touched session = %+v, %v", gotSession, err)
+	}
+
+	if err := st.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	if _, err := st.GetSessionByTokenHash(ctx, "token-hash"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deleted session error = %v", err)
 	}
 }
 
