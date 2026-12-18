@@ -22,6 +22,17 @@ export interface Execution {
   updatedAt: string;
 }
 
+export interface WorkflowInfo {
+  name: string;
+  version: number;
+}
+
+export interface StartExecutionRequest {
+  workflow: string;
+  version: number;
+  input: unknown;
+}
+
 export type EventType =
   | "ExecutionStarted"
   | "ActivityScheduled"

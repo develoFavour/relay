@@ -1,4 +1,11 @@
-import type { ChaosState, Execution, ExecutionEvent, Stats } from "./types";
+import type {
+  ChaosState,
+  Execution,
+  ExecutionEvent,
+  StartExecutionRequest,
+  Stats,
+  WorkflowInfo,
+} from "./types";
 
 // ApiError carries the API's error envelope in a typed form.
 export class ApiError extends Error {
@@ -28,7 +35,10 @@ export interface Me {
 export function createApi(request: Requester) {
   return {
     me: () => request<Me>("/auth/me"),
+    listWorkflows: () => request<WorkflowInfo[]>("/workflows"),
     listExecutions: () => request<Execution[]>("/executions"),
+    startExecution: (req: StartExecutionRequest) =>
+      request<Execution>("/executions", { method: "POST", body: JSON.stringify(req) }),
     getExecution: (id: string) => request<Execution>(`/executions/${id}`),
     getEvents: (id: string) => request<ExecutionEvent[]>(`/executions/${id}/events`),
     getStats: () => request<Stats>("/stats"),

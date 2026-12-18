@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { ExecutionTable } from "@/components/ExecutionTable";
 import { RefreshControls } from "@/components/RefreshControls";
+import { StartExecution } from "@/components/StartExecution";
 import { StatsBar } from "@/components/StatsBar";
 import { api } from "@/lib/api-server";
-import type { Execution, Stats } from "@/lib/types";
+import type { Execution, Stats, WorkflowInfo } from "@/lib/types";
 
 const FILTERS = ["all", "running", "waiting", "compensating", "completed", "failed", "cancelled"] as const;
 
@@ -19,10 +20,21 @@ export default async function DashboardPage({
   let executions: Execution[] = [];
   let error: string | null = null;
   let stats: Stats | null = null;
+  let workflows: WorkflowInfo[] = [];
   try {
     [executions, stats] = await Promise.all([api.listExecutions(), api.getStats()]);
   } catch (err) {
     error = err instanceof Error ? err.message : "The API is unreachable";
+  }
+  if (!error) {
+    // Workflow discovery is optional so a dashboard can still render its
+    // execution history against an older API that predates /workflows.
+    try {
+      workflows = await api.listWorkflows();
+    } catch (err) {
+      if (err && typeof err === "object" && "digest" in err) throw err;
+      workflows = [];
+    }
   }
 
   const active = status && status !== "all" ? status : null;
@@ -42,7 +54,10 @@ export default async function DashboardPage({
             {executions.length} execution{executions.length === 1 ? "" : "s"} recorded in the event log
           </p>
         </div>
-        <RefreshControls />
+        <div className="flex flex-wrap items-center gap-3">
+          <StartExecution workflows={workflows} />
+          <RefreshControls />
+        </div>
       </header>
 
       {error ? (
