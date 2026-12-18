@@ -3,8 +3,13 @@ package worker_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +17,7 @@ import (
 	"github.com/develoFavour/relay/examples/hello"
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store/memory"
 	"github.com/develoFavour/relay/internal/worker"
 	"github.com/develoFavour/relay/sdk"
@@ -277,4 +283,218 @@ func TestPoolSurvivesPanics(t *testing.T) {
 
 	// The same pool is still healthy after both panics.
 	waitStatus(start("healthy"), domain.StatusCompleted)
+}
+
+func scrapeWorkerMetrics(t *testing.T, m *metrics.Metrics) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape status = %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+// metricValue reads one unlabeled or labeled sample from Prometheus text.
+func metricValue(t *testing.T, body, sample string) float64 {
+	t.Helper()
+	wantPrefix := sample + " "
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, wantPrefix) {
+			v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, wantPrefix)), 64)
+			if err != nil {
+				t.Fatalf("parse sample %q: %v", line, err)
+			}
+			return v
+		}
+	}
+	t.Fatalf("sample %q not found in metrics:\n%s", sample, body)
+	return 0
+}
+
+func waitCompleted(t *testing.T, st *memory.Store, id uuid.UUID, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		got, err := st.GetExecution(context.Background(), id)
+		if err != nil {
+			t.Fatalf("get execution: %v", err)
+		}
+		if got.Status == domain.StatusCompleted {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("execution did not complete within %s", timeout)
+}
+
+func TestWorkerRecordsTaskAndExecutionMetrics(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register hello: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
+	eng := engine.New(st, reg, log, engine.Config{Metrics: m})
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "metrics-worker",
+		Concurrency:  1,
+		Lease:        200 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+		Metrics:      m,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	exec, err := eng.Start(ctx, engine.StartRequest{
+		Workflow: "hello", Version: 1, Input: json.RawMessage(`{"name":"metrics"}`),
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitCompleted(t, st, exec.ID, 5*time.Second)
+
+	body := scrapeWorkerMetrics(t, m)
+	if got := metricValue(t, body, `relay_executions_total{status="completed",workflow="hello"}`); got != 1 {
+		t.Fatalf("completed executions metric = %v, want 1", got)
+	}
+	if got := metricValue(t, body, `relay_tasks_claimed_total{kind="activity"}`); got != 1 {
+		t.Fatalf("activity claims = %v, want 1", got)
+	}
+	if got := metricValue(t, body, `relay_tasks_claimed_total{kind="workflow"}`); got < 2 {
+		t.Fatalf("workflow claims = %v, want at least 2 (initial + post-activity replay)", got)
+	}
+	if got := metricValue(t, body, `relay_task_duration_seconds_count{kind="activity"}`); got != 1 {
+		t.Fatalf("activity duration observations = %v, want 1", got)
+	}
+	if got := metricValue(t, body, `relay_task_duration_seconds_count{kind="workflow"}`); got < 2 {
+		t.Fatalf("workflow duration observations = %v, want at least 2", got)
+	}
+}
+
+func TestWorkerRecordsRetryMetrics(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	var attempts atomic.Int32
+	if err := reg.RegisterActivity("flaky.work", func(context.Context, sdk.ActivityInput) (any, error) {
+		if attempts.Add(1) <= 2 {
+			return nil, errors.New("transient failure")
+		}
+		return "ok", nil
+	}); err != nil {
+		t.Fatalf("register activity: %v", err)
+	}
+	if err := reg.RegisterWorkflow("flaky", 1, func(ctx *sdk.Context, _ json.RawMessage) (any, error) {
+		if err := ctx.Activity("flaky.work", nil).Get(nil); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+	}); err != nil {
+		t.Fatalf("register workflow: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
+	eng := engine.New(st, reg, log, engine.Config{Metrics: m, MaxAttempts: 5})
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "retry-worker",
+		Concurrency:  1,
+		Lease:        500 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+		Metrics:      m,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "flaky", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitCompleted(t, st, exec.ID, 8*time.Second)
+
+	body := scrapeWorkerMetrics(t, m)
+	if got := metricValue(t, body, `relay_task_retries_total{kind="activity"}`); got != 2 {
+		t.Fatalf("activity retries = %v, want 2", got)
+	}
+	if got := metricValue(t, body, `relay_tasks_claimed_total{kind="activity"}`); got != 3 {
+		t.Fatalf("activity claims = %v, want 3 attempts", got)
+	}
+	if got := metricValue(t, body, `relay_executions_total{status="completed",workflow="flaky"}`); got != 1 {
+		t.Fatalf("completed flaky executions = %v, want 1", got)
+	}
+}
+
+func TestWorkerRecordsExpiredLeaseMetric(t *testing.T) {
+	t.Parallel()
+
+	st := memory.New()
+	reg := engine.NewRegistry()
+	if err := hello.Register(reg); err != nil {
+		t.Fatalf("register hello: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
+	eng := engine.New(st, reg, log, engine.Config{Metrics: m})
+	ctx := context.Background()
+
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: "hello", Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// Lease the workflow task as a worker that then stalls: its lease expires
+	// and the pool's reaper must requeue it and count the expiry.
+	claimed, err := st.ClaimTask(ctx, domain.TaskWorkflow, "stalled-worker", 30*time.Millisecond)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim task: task=%v err=%v", claimed, err)
+	}
+
+	pool := worker.New(st, eng, log, worker.Config{
+		WorkerID:     "reaper-worker",
+		Concurrency:  1,
+		Lease:        200 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+		Metrics:      m,
+	})
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.Run(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	waitCompleted(t, st, exec.ID, 5*time.Second)
+	body := scrapeWorkerMetrics(t, m)
+	if got := metricValue(t, body, `relay_leases_expired_total`); got != 1 {
+		t.Fatalf("expired leases metric = %v, want 1", got)
+	}
+	if got := metricValue(t, body, `relay_executions_total{status="completed",workflow="hello"}`); got != 1 {
+		t.Fatalf("completed hello executions = %v, want 1", got)
+	}
 }

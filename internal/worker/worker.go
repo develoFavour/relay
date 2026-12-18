@@ -13,6 +13,7 @@ import (
 
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store"
 	"github.com/google/uuid"
 )
@@ -28,15 +29,18 @@ type Config struct {
 	// TaskRetention is how long finished task rows are kept before the
 	// reaper purges them. Zero uses 24h.
 	TaskRetention time.Duration
+	// Metrics records queue activity. Nil disables recording.
+	Metrics *metrics.Metrics
 }
 
 // Pool claims and executes workflow and activity tasks. Loops are
 // independent: a slow activity never blocks workflow replay.
 type Pool struct {
-	store  store.Store
-	engine *engine.Engine
-	log    *slog.Logger
-	cfg    Config
+	store   store.Store
+	engine  *engine.Engine
+	log     *slog.Logger
+	cfg     Config
+	metrics *metrics.Metrics
 }
 
 // New builds a worker pool.
@@ -56,7 +60,7 @@ func New(st store.Store, eng *engine.Engine, log *slog.Logger, cfg Config) *Pool
 	if cfg.TaskRetention <= 0 {
 		cfg.TaskRetention = 24 * time.Hour
 	}
-	return &Pool{store: st, engine: eng, log: log, cfg: cfg}
+	return &Pool{store: st, engine: eng, log: log, cfg: cfg, metrics: cfg.Metrics}
 }
 
 // Run drains tasks until ctx is cancelled, then waits for in-flight work.
@@ -90,12 +94,15 @@ func (p *Pool) loop(ctx context.Context, kind domain.TaskKind) {
 			p.sleep(ctx, p.cfg.PollInterval)
 			continue
 		}
+		p.metrics.TaskClaimed(string(kind))
 		p.handle(ctx, *task)
 	}
 }
 
 func (p *Pool) handle(ctx context.Context, task domain.Task) {
+	started := time.Now()
 	err := p.runTask(ctx, task)
+	p.metrics.ObserveTaskDuration(string(task.Kind), time.Since(started))
 	if err != nil {
 		final := task.Attempt >= task.MaxAttempts
 		if final {
@@ -104,7 +111,11 @@ func (p *Pool) handle(ctx context.Context, task domain.Task) {
 		p.log.Warn("task failed",
 			"kind", task.Kind, "task", task.ID, "execution", task.ExecutionID,
 			"attempt", task.Attempt, "final", final, "error", err)
-		p.release(ctx, task, final)
+		if releaseErr := p.release(ctx, task, final); releaseErr != nil {
+			p.log.Error("release task", "task", task.ID, "error", releaseErr)
+		} else if !final {
+			p.metrics.TaskRetried(string(task.Kind))
+		}
 		return
 	}
 	if err := p.store.CompleteTask(ctx, task.ID); err != nil {
@@ -188,10 +199,8 @@ func (p *Pool) failExecution(ctx context.Context, task domain.Task, cause error)
 	}
 }
 
-func (p *Pool) release(ctx context.Context, task domain.Task, final bool) {
-	if err := p.store.ReleaseTask(ctx, task.ID, backoff(task.Attempt), final); err != nil {
-		p.log.Error("release task", "task", task.ID, "error", err)
-	}
+func (p *Pool) release(ctx context.Context, task domain.Task, final bool) error {
+	return p.store.ReleaseTask(ctx, task.ID, backoff(task.Attempt), final)
 }
 
 func (p *Pool) reaper(ctx context.Context) {
@@ -207,6 +216,7 @@ func (p *Pool) reaper(ctx context.Context) {
 			if err != nil {
 				p.log.Error("requeue expired tasks", "error", err)
 			} else if n > 0 {
+				p.metrics.AddLeasesExpired(n)
 				p.log.Warn("requeued expired tasks", "count", n)
 			}
 

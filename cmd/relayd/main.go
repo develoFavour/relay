@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/config"
 	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store/postgres"
 	"github.com/develoFavour/relay/internal/worker"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,7 +39,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	handler, err := newLogHandler(os.Stdout, cfg.LogFormat, cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	log := slog.New(handler)
 	slog.SetDefault(log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -70,7 +76,8 @@ func run() error {
 		chaosCtl = chaos.New()
 	}
 
-	engineCfg := engine.Config{ActivityTimeout: cfg.ActivityTimeout}
+	m := metrics.New()
+	engineCfg := engine.Config{ActivityTimeout: cfg.ActivityTimeout, Metrics: m}
 	if chaosCtl != nil {
 		engineCfg.Chaos = chaosCtl
 	}
@@ -97,6 +104,7 @@ func run() error {
 		Concurrency:  cfg.WorkerCount,
 		Lease:        cfg.LeaseDuration,
 		PollInterval: cfg.PollInterval,
+		Metrics:      m,
 	})
 
 	var wg sync.WaitGroup
@@ -111,6 +119,7 @@ func run() error {
 		Auth:           authSvc,
 		SignupEnabled:  cfg.SignupEnabled,
 		APIToken:       cfg.APIToken,
+		Metrics:        m,
 	}
 	if chaosCtl != nil {
 		apiCfg.Chaos = chaosCtl
@@ -142,4 +151,18 @@ func run() error {
 	wg.Wait()
 	log.Info("relayd stopped")
 	return nil
+}
+
+// newLogHandler selects the log output format. JSON emits one object per
+// line for log shippers; text stays readable for local development.
+func newLogHandler(w io.Writer, format string, level slog.Level) (slog.Handler, error) {
+	opts := &slog.HandlerOptions{Level: level}
+	switch format {
+	case "", "text":
+		return slog.NewTextHandler(w, opts), nil
+	case "json":
+		return slog.NewJSONHandler(w, opts), nil
+	default:
+		return nil, fmt.Errorf("unknown log format %q", format)
+	}
 }

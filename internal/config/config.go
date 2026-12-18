@@ -20,6 +20,8 @@ type Config struct {
 	ActivityTimeout time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+	// LogFormat is "text" (default) or "json" for structured log output.
+	LogFormat string
 	// CORSOrigins are browser origins allowed to call the API.
 	CORSOrigins []string
 	// ChaosEnabled exposes the chaos control endpoints.
@@ -61,6 +63,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.LogLevel, err = envLogLevel("LOG_LEVEL", slog.LevelInfo); err != nil {
+		return Config{}, err
+	}
+	if cfg.LogFormat, err = envLogFormat("LOG_FORMAT", "text"); err != nil {
 		return Config{}, err
 	}
 	if cfg.ChaosEnabled, err = envBool("CHAOS_ENABLED", false); err != nil {
@@ -150,6 +155,16 @@ func envBool(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("config %s: %w", key, err)
 	}
 	return v, nil
+}
+
+func envLogFormat(key, fallback string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(env(key, fallback)))
+	switch raw {
+	case "text", "json":
+		return raw, nil
+	default:
+		return "", fmt.Errorf("config %s: unknown format %q (want text or json)", key, raw)
+	}
 }
 
 func envLogLevel(key string, fallback slog.Level) (slog.Level, error) {

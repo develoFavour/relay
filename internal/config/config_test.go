@@ -3,10 +3,11 @@ package config
 import "testing"
 
 func TestLoadDefaults(t *testing.T) {
-	// Ensure neither variable leaks in from the developer's environment.
+	// Ensure none of the variables leak in from the developer's environment.
 	t.Setenv("HTTP_ADDR", "")
 	t.Setenv("PORT", "")
 	t.Setenv("SIGNUP_ENABLED", "")
+	t.Setenv("LOG_FORMAT", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -20,6 +21,25 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if !cfg.SignupEnabled {
 		t.Fatal("SignupEnabled = false, want true by default for the public demo")
+	}
+	if cfg.LogFormat != "text" {
+		t.Fatalf("LogFormat = %q, want text", cfg.LogFormat)
+	}
+}
+
+func TestLoadLogFormat(t *testing.T) {
+	t.Setenv("LOG_FORMAT", " JSON ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load JSON: %v", err)
+	}
+	if cfg.LogFormat != "json" {
+		t.Fatalf("LogFormat = %q, want json", cfg.LogFormat)
+	}
+
+	t.Setenv("LOG_FORMAT", "xml")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load with LOG_FORMAT=xml succeeded, want error")
 	}
 }
 

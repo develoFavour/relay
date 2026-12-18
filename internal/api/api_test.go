@@ -15,11 +15,18 @@ import (
 	"github.com/develoFavour/relay/internal/api"
 	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store/memory"
 	"github.com/develoFavour/relay/internal/worker"
 )
 
 func newHandler(t *testing.T) http.Handler {
+	t.Helper()
+	h, _ := newHandlerWithMetrics(t)
+	return h
+}
+
+func newHandlerWithMetrics(t *testing.T) (http.Handler, *metrics.Metrics) {
 	t.Helper()
 
 	st := memory.New()
@@ -28,7 +35,9 @@ func newHandler(t *testing.T) http.Handler {
 		t.Fatalf("register example: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{Chaos: chaos.New()})
+	m := metrics.New()
+	eng := engine.New(st, reg, log, engine.Config{Metrics: m})
+	return api.New(eng, st, log, api.Config{Chaos: chaos.New(), Metrics: m}), m
 }
 
 func serve(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {

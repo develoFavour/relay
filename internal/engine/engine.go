@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store"
 	"github.com/develoFavour/relay/sdk"
 	"github.com/google/uuid"
@@ -37,6 +38,8 @@ type Config struct {
 	Clock func() time.Time
 	// Chaos injects failures for demos and tests.
 	Chaos ChaosGate
+	// Metrics records terminal execution outcomes. Nil disables recording.
+	Metrics *metrics.Metrics
 }
 
 // Engine turns durable tasks into event-log appends.
@@ -45,6 +48,7 @@ type Engine struct {
 	registry *Registry
 	log      *slog.Logger
 	cfg      Config
+	metrics  *metrics.Metrics
 }
 
 // New builds an engine. log must not be nil.
@@ -58,7 +62,7 @@ func New(st store.Store, reg *Registry, log *slog.Logger, cfg Config) *Engine {
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
-	return &Engine{store: st, registry: reg, log: log, cfg: cfg}
+	return &Engine{store: st, registry: reg, log: log, cfg: cfg, metrics: cfg.Metrics}
 }
 
 // WorkflowInfo describes one registered workflow for discovery endpoints.
@@ -504,6 +508,9 @@ func (e *Engine) applyCommands(ctx context.Context, exec domain.Execution, d dec
 		e.log.Debug("discarding stale workflow decisions", "execution", exec.ID)
 		return nil
 	}
+	if err == nil && proj != nil && proj.Status.Terminal() {
+		e.metrics.ExecutionFinished(exec.WorkflowName, string(proj.Status))
+	}
 	return err
 }
 
@@ -599,6 +606,9 @@ func (e *Engine) failExecution(ctx context.Context, exec domain.Execution, cause
 	})
 	if errors.Is(err, domain.ErrConcurrentUpdate) {
 		return nil
+	}
+	if err == nil {
+		e.metrics.ExecutionFinished(exec.WorkflowName, string(status))
 	}
 	return err
 }

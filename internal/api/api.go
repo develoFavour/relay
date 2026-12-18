@@ -17,6 +17,7 @@ import (
 	"github.com/develoFavour/relay/internal/chaos"
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/engine"
+	"github.com/develoFavour/relay/internal/metrics"
 	"github.com/develoFavour/relay/internal/store"
 	"github.com/google/uuid"
 )
@@ -43,6 +44,7 @@ type Server struct {
 	apiToken       string
 	allowedOrigins []string
 	log            *slog.Logger
+	metrics        *metrics.Metrics
 }
 
 // Config tunes the HTTP server.
@@ -57,10 +59,17 @@ type Config struct {
 	SignupEnabled bool
 	// APIToken authenticates machine clients via a bearer token.
 	APIToken string
+	// Metrics receives HTTP and execution metrics. When nil, the API
+	// builds a private registry so /metrics still works for this server.
+	Metrics *metrics.Metrics
 }
 
 // New builds the HTTP handler with all routes and middleware.
 func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.Handler {
+	m := cfg.Metrics
+	if m == nil {
+		m = metrics.New()
+	}
 	s := &Server{
 		engine:         eng,
 		store:          st,
@@ -70,8 +79,10 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 		signupEnabled:  cfg.SignupEnabled,
 		apiToken:       cfg.APIToken,
 		allowedOrigins: cfg.AllowedOrigins,
+		metrics:        m,
 	}
 	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", m.Handler())
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	mux.HandleFunc("GET /api/v1/workflows", s.handleWorkflows)
@@ -120,6 +131,7 @@ func withCORS(origins []string, next http.Handler) http.Handler {
 			h.Add("Vary", "Origin")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			h.Set("Access-Control-Expose-Headers", "X-Request-Id")
 			h.Set("Access-Control-Max-Age", "600")
 		}
 		if r.Method == http.MethodOptions {
@@ -352,7 +364,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		events, err := s.store.EventsAfter(ctx, id, lastSeq, sseBatchSize)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.log.Error("stream events", "execution", id, "error", err)
+				s.log.Error("stream events", "request_id", requestIDFromContext(ctx),
+					"execution", id, "error", err)
 			}
 			return
 		}
@@ -477,14 +490,27 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		requestID := resolveRequestID(r.Header.Get("X-Request-Id"))
+		w.Header().Set("X-Request-Id", requestID)
+		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, requestID))
+
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
 			if v := recover(); v != nil {
-				s.log.Error("panic serving request", "panic", v, "method", r.Method, "path", r.URL.Path)
+				s.log.Error("panic serving request", "request_id", requestID,
+					"panic", v, "method", r.Method, "path", r.URL.Path)
 				writeError(rec, http.StatusInternalServerError, "internal", "internal server error")
 			}
-			s.log.Info("request", "method", r.Method, "path", r.URL.Path,
-				"status", rec.status, "duration", time.Since(start))
+			elapsed := time.Since(start)
+			route := routeLabel(r.URL.Path)
+			s.metrics.ObserveHTTPRequest(methodLabel(r.Method), route, rec.status, elapsed)
+			s.log.Info("request",
+				"request_id", requestID,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"route", route,
+				"status", rec.status,
+				"duration", elapsed)
 		}()
 		next.ServeHTTP(rec, r)
 	})

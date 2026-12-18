@@ -33,12 +33,13 @@ func principalFrom(ctx context.Context) (principal, bool) {
 	return p, ok
 }
 
-// requireAuth guards the API surface. Health and login stay public.
-// It accepts either a dashboard session cookie or a machine bearer token.
+// requireAuth guards the API surface. Health, metrics and the auth entry
+// points remain public. It accepts either a dashboard session cookie or a
+// machine bearer token.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/health", "POST /api/v1/auth/login", "POST /api/v1/auth/signup":
+		case "GET /api/v1/health", "GET /metrics", "POST /api/v1/auth/login", "POST /api/v1/auth/signup":
 			next.ServeHTTP(w, r)
 			return
 		}
