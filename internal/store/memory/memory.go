@@ -45,6 +45,13 @@ func (s *Store) CreateExecution(_ context.Context, exec domain.Execution, events
 	if _, exists := s.executions[exec.ID]; exists {
 		return domain.ErrDuplicate
 	}
+	if exec.IdempotencyKey != "" {
+		for _, existing := range s.executions {
+			if existing.IdempotencyKey == exec.IdempotencyKey {
+				return domain.ErrDuplicate
+			}
+		}
+	}
 	exec.CurrentSeq = int64(len(events))
 	s.executions[exec.ID] = cloneExecution(exec)
 	for i, e := range events {
@@ -68,18 +75,48 @@ func (s *Store) GetExecution(_ context.Context, id uuid.UUID) (domain.Execution,
 	return cloneExecution(exec), nil
 }
 
-func (s *Store) ListExecutions(_ context.Context, limit int) ([]domain.Execution, error) {
+func (s *Store) GetExecutionByIdempotencyKey(_ context.Context, key string) (domain.Execution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if limit <= 0 || limit > 200 {
+	for _, exec := range s.executions {
+		if exec.IdempotencyKey == key {
+			return cloneExecution(exec), nil
+		}
+	}
+	return domain.Execution{}, domain.ErrNotFound
+}
+
+func (s *Store) ListExecutions(_ context.Context, q store.ListExecutionsQuery) ([]domain.Execution, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	limit := q.Limit
+	if limit <= 0 || limit > 201 {
 		limit = 50
 	}
+	hasCursor := !q.CursorCreatedAt.IsZero() && q.CursorID != uuid.Nil
 	out := make([]domain.Execution, 0, len(s.executions))
 	for _, exec := range s.executions {
+		if q.Status != "" && exec.Status != q.Status {
+			continue
+		}
+		if hasCursor {
+			if exec.CreatedAt.After(q.CursorCreatedAt) {
+				continue
+			}
+			if exec.CreatedAt.Equal(q.CursorCreatedAt) && exec.ID.String() >= q.CursorID.String() {
+				continue
+			}
+		}
 		out = append(out, cloneExecution(exec))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID.String() > out[j].ID.String()
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}

@@ -20,8 +20,10 @@ type Store interface {
 	CreateExecution(ctx context.Context, exec domain.Execution, events []domain.Event, tasks []domain.Task) error
 	// GetExecution loads the projected execution row.
 	GetExecution(ctx context.Context, id uuid.UUID) (domain.Execution, error)
-	// ListExecutions returns executions, newest first.
-	ListExecutions(ctx context.Context, limit int) ([]domain.Execution, error)
+	// GetExecutionByIdempotencyKey loads an execution by its creation idempotency key.
+	GetExecutionByIdempotencyKey(ctx context.Context, key string) (domain.Execution, error)
+	// ListExecutions returns executions matching q, newest first.
+	ListExecutions(ctx context.Context, q ListExecutionsQuery) ([]domain.Execution, error)
 	// LoadEvents returns the full history ordered by sequence.
 	LoadEvents(ctx context.Context, id uuid.UUID) ([]domain.Event, error)
 	// EventsAfter returns up to limit events with seq > afterSeq, ordered.
@@ -77,4 +79,12 @@ type ExecutionProjection struct {
 	Status domain.ExecutionStatus
 	Output json.RawMessage
 	Error  string
+}
+
+// ListExecutionsQuery filters and paginates executions (newest first).
+type ListExecutionsQuery struct {
+	Status          domain.ExecutionStatus
+	Limit           int
+	CursorCreatedAt time.Time
+	CursorID        uuid.UUID
 }

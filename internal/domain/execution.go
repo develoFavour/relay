@@ -77,6 +77,7 @@ type Execution struct {
 	Input           json.RawMessage
 	Output          json.RawMessage
 	Error           string
+	IdempotencyKey  string
 	CurrentSeq      int64
 	CreatedAt       time.Time
 	UpdatedAt       time.Time

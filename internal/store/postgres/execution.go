@@ -36,11 +36,15 @@ func (s *Store) CreateExecution(ctx context.Context, exec domain.Execution, even
 		if len(input) == 0 {
 			input = []byte("{}")
 		}
+		var idempKey *string
+		if exec.IdempotencyKey != "" {
+			idempKey = &exec.IdempotencyKey
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into executions (id, workflow_name, workflow_version, status, input, created_at, updated_at)
-			values ($1, $2, $3, $4, $5, $6, $7)`,
+			insert into executions (id, workflow_name, workflow_version, status, input, idempotency_key, created_at, updated_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			exec.ID, exec.WorkflowName, exec.WorkflowVersion, string(exec.Status),
-			[]byte(input), exec.CreatedAt, exec.UpdatedAt,
+			[]byte(input), idempKey, exec.CreatedAt, exec.UpdatedAt,
 		); err != nil {
 			if isUniqueViolation(err) {
 				return domain.ErrDuplicate
@@ -62,19 +66,30 @@ func (s *Store) CreateExecution(ctx context.Context, exec domain.Execution, even
 
 // GetExecution loads one projected execution.
 func (s *Store) GetExecution(ctx context.Context, id uuid.UUID) (domain.Execution, error) {
-	row := s.pool.QueryRow(ctx, `
+	return scanExecution(s.pool.QueryRow(ctx, `
 		select id, workflow_name, workflow_version, status, input, output, error,
-		       current_seq, created_at, updated_at
-		from executions where id = $1`, id)
+		       idempotency_key, current_seq, created_at, updated_at
+		from executions where id = $1`, id))
+}
 
+// GetExecutionByIdempotencyKey loads an execution by its creation idempotency key.
+func (s *Store) GetExecutionByIdempotencyKey(ctx context.Context, key string) (domain.Execution, error) {
+	return scanExecution(s.pool.QueryRow(ctx, `
+		select id, workflow_name, workflow_version, status, input, output, error,
+		       idempotency_key, current_seq, created_at, updated_at
+		from executions where idempotency_key = $1`, key))
+}
+
+func scanExecution(row rowScanner) (domain.Execution, error) {
 	var (
-		exec   domain.Execution
-		status string
-		input  []byte
-		output []byte
+		exec     domain.Execution
+		status   string
+		input    []byte
+		output   []byte
+		idempKey *string
 	)
 	err := row.Scan(&exec.ID, &exec.WorkflowName, &exec.WorkflowVersion, &status,
-		&input, &output, &exec.Error, &exec.CurrentSeq, &exec.CreatedAt, &exec.UpdatedAt)
+		&input, &output, &exec.Error, &idempKey, &exec.CurrentSeq, &exec.CreatedAt, &exec.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return exec, domain.ErrNotFound
 	}
@@ -86,18 +101,47 @@ func (s *Store) GetExecution(ctx context.Context, id uuid.UUID) (domain.Executio
 	if output != nil {
 		exec.Output = output
 	}
+	if idempKey != nil {
+		exec.IdempotencyKey = *idempKey
+	}
 	return exec, nil
 }
 
-// ListExecutions returns executions newest first.
-func (s *Store) ListExecutions(ctx context.Context, limit int) ([]domain.Execution, error) {
-	if limit <= 0 || limit > 200 {
+// ListExecutions returns executions matching q, newest first.
+func (s *Store) ListExecutions(ctx context.Context, q store.ListExecutionsQuery) ([]domain.Execution, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 201 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `
+
+	var (
+		args  []any
+		where string
+	)
+	if q.Status != "" {
+		args = append(args, string(q.Status))
+		where = fmt.Sprintf("status = $%d", len(args))
+	}
+	if !q.CursorCreatedAt.IsZero() && q.CursorID != uuid.Nil {
+		args = append(args, q.CursorCreatedAt, q.CursorID)
+		cond := fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args))
+		if where == "" {
+			where = cond
+		} else {
+			where += " and " + cond
+		}
+	}
+	args = append(args, limit)
+	query := `
 		select id, workflow_name, workflow_version, status, input, output, error,
-		       current_seq, created_at, updated_at
-		from executions order by created_at desc limit $1`, limit)
+		       idempotency_key, current_seq, created_at, updated_at
+		from executions`
+	if where != "" {
+		query += " where " + where
+	}
+	query += fmt.Sprintf(" order by created_at desc, id desc limit $%d", len(args))
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list executions: %w", err)
 	}
@@ -105,20 +149,9 @@ func (s *Store) ListExecutions(ctx context.Context, limit int) ([]domain.Executi
 
 	var out []domain.Execution
 	for rows.Next() {
-		var (
-			exec   domain.Execution
-			status string
-			input  []byte
-			output []byte
-		)
-		if err := rows.Scan(&exec.ID, &exec.WorkflowName, &exec.WorkflowVersion, &status,
-			&input, &output, &exec.Error, &exec.CurrentSeq, &exec.CreatedAt, &exec.UpdatedAt); err != nil {
+		exec, err := scanExecution(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan execution: %w", err)
-		}
-		exec.Status = domain.ExecutionStatus(status)
-		exec.Input = input
-		if output != nil {
-			exec.Output = output
 		}
 		out = append(out, exec)
 	}
