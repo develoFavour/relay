@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/develoFavour/relay/sdk"
@@ -85,4 +86,22 @@ func (r *Registry) Activity(name string) (sdk.ActivityFunc, bool) {
 	defer r.mu.RUnlock()
 	fn, ok := r.activities[name]
 	return fn, ok
+}
+
+// Workflows returns registered workflow names and versions ordered by name
+// then version. The slice is a snapshot: callers may retain it.
+func (r *Registry) Workflows() []WorkflowKey {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	keys := make([]WorkflowKey, 0, len(r.workflows))
+	for key := range r.workflows {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Name != keys[j].Name {
+			return keys[i].Name < keys[j].Name
+		}
+		return keys[i].Version < keys[j].Version
+	})
+	return keys
 }

@@ -74,6 +74,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
+	mux.HandleFunc("GET /api/v1/workflows", s.handleWorkflows)
 	mux.HandleFunc("POST /api/v1/executions", s.handleStart)
 	mux.HandleFunc("GET /api/v1/executions", s.handleList)
 	mux.HandleFunc("GET /api/v1/executions/{id}", s.handleGet)
@@ -146,6 +147,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, stats)
+}
+
+// handleWorkflows lists the workflows this server can start.
+func (s *Server) handleWorkflows(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.engine.Workflows())
 }
 
 type startRequest struct {

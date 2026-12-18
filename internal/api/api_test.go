@@ -384,3 +384,25 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }
+
+func TestWorkflowsListsRegisteredVersions(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+	rec := serve(t, h, http.MethodGet, "/api/v1/workflows", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("workflows status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Data []struct {
+			Name    string `json:"name"`
+			Version int    `json:"version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode workflows: %v", err)
+	}
+	if len(body.Data) != 1 || body.Data[0].Name != "hello" || body.Data[0].Version != 1 {
+		t.Fatalf("unexpected workflows: %+v", body.Data)
+	}
+}

@@ -61,6 +61,22 @@ func New(st store.Store, reg *Registry, log *slog.Logger, cfg Config) *Engine {
 	return &Engine{store: st, registry: reg, log: log, cfg: cfg}
 }
 
+// WorkflowInfo describes one registered workflow for discovery endpoints.
+type WorkflowInfo struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+}
+
+// Workflows lists the registered workflow versions in stable order.
+func (e *Engine) Workflows() []WorkflowInfo {
+	keys := e.registry.Workflows()
+	out := make([]WorkflowInfo, len(keys))
+	for i, key := range keys {
+		out[i] = WorkflowInfo{Name: key.Name, Version: key.Version}
+	}
+	return out
+}
+
 // StartRequest describes a new execution.
 type StartRequest struct {
 	Workflow string
