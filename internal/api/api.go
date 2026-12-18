@@ -4,12 +4,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,8 +132,8 @@ func withCORS(origins []string, next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			h.Set("Access-Control-Expose-Headers", "X-Request-Id")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key")
+			h.Set("Access-Control-Expose-Headers", "X-Request-Id, X-Next-Cursor")
 			h.Set("Access-Control-Max-Age", "600")
 		}
 		if r.Method == http.MethodOptions {
@@ -167,9 +169,10 @@ func (s *Server) handleWorkflows(w http.ResponseWriter, _ *http.Request) {
 }
 
 type startRequest struct {
-	Workflow string          `json:"workflow"`
-	Version  int             `json:"version"`
-	Input    json.RawMessage `json:"input"`
+	Workflow       string          `json:"workflow"`
+	Version        int             `json:"version"`
+	Input          json.RawMessage `json:"input"`
+	IdempotencyKey string          `json:"idempotencyKey"`
 }
 
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -183,29 +186,128 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	exec, err := s.engine.Start(r.Context(), engine.StartRequest{
-		Workflow: req.Workflow,
-		Version:  req.Version,
-		Input:    req.Input,
+	idempKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempKey == "" {
+		idempKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	if len(idempKey) > 256 {
+		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be at most 256 characters")
+		return
+	}
+
+	exec, created, err := s.engine.StartIdempotent(r.Context(), engine.StartRequest{
+		Workflow:       req.Workflow,
+		Version:        req.Version,
+		Input:          req.Input,
+		IdempotencyKey: idempKey,
 	})
 	if err != nil {
 		s.writeEngineError(w, err)
 		return
 	}
-	writeData(w, http.StatusCreated, toExecutionResponse(exec))
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusOK
+	}
+	writeData(w, status, toExecutionResponse(exec))
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
-	execs, err := s.store.ListExecutions(r.Context(), 50)
+	q := r.URL.Query()
+	var storeQuery store.ListExecutionsQuery
+
+	if rawStatus := strings.TrimSpace(q.Get("status")); rawStatus != "" && rawStatus != "all" {
+		st := domain.ExecutionStatus(rawStatus)
+		if !isValidExecutionStatus(st) {
+			writeError(w, http.StatusBadRequest, "invalid_query", "unknown status filter")
+			return
+		}
+		storeQuery.Status = st
+	}
+
+	limit := 50
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_query", "limit must be a positive integer")
+			return
+		}
+		if parsed > 200 {
+			parsed = 200
+		}
+		limit = parsed
+	}
+	storeQuery.Limit = limit + 1
+
+	if rawCursor := strings.TrimSpace(q.Get("cursor")); rawCursor != "" {
+		createdAt, id, err := decodeListCursor(rawCursor)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_query", "invalid cursor")
+			return
+		}
+		storeQuery.CursorCreatedAt = createdAt
+		storeQuery.CursorID = id
+	}
+
+	execs, err := s.store.ListExecutions(r.Context(), storeQuery)
 	if err != nil {
 		s.writeEngineError(w, err)
 		return
 	}
+
+	var nextCursor string
+	if len(execs) > limit {
+		execs = execs[:limit]
+		last := execs[len(execs)-1]
+		nextCursor = encodeListCursor(last.CreatedAt, last.ID)
+	}
+
 	out := make([]executionResponse, len(execs))
 	for i, e := range execs {
 		out[i] = toExecutionResponse(e)
 	}
+	if nextCursor != "" {
+		w.Header().Set("X-Next-Cursor", nextCursor)
+		writeDataWithMeta(w, http.StatusOK, out, map[string]string{"nextCursor": nextCursor})
+		return
+	}
 	writeData(w, http.StatusOK, out)
+}
+
+func isValidExecutionStatus(s domain.ExecutionStatus) bool {
+	switch s {
+	case domain.StatusPending, domain.StatusRunning, domain.StatusWaiting,
+		domain.StatusCompensating, domain.StatusCancelling,
+		domain.StatusCompleted, domain.StatusFailed, domain.StatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func encodeListCursor(createdAt time.Time, id uuid.UUID) string {
+	raw := createdAt.UTC().Format(time.RFC3339Nano) + "|" + id.String()
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeListCursor(cursor string) (time.Time, uuid.UUID, error) {
+	b, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	tsStr, idStr, ok := strings.Cut(string(b), "|")
+	if !ok {
+		return time.Time{}, uuid.Nil, errors.New("malformed cursor")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, tsStr)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return time.Time{}, uuid.Nil, err
+	}
+	return ts, id, nil
 }
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -475,6 +577,12 @@ func writeData(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": v})
+}
+
+func writeDataWithMeta(w http.ResponseWriter, status int, v any, meta any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": v, "meta": meta})
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {

@@ -113,6 +113,11 @@ func run() error {
 		defer wg.Done()
 		pool.Run(ctx)
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runSessionHousekeeping(ctx, authSvc, log, time.Hour)
+	}()
 
 	apiCfg := api.Config{
 		AllowedOrigins: cfg.CORSOrigins,
@@ -151,6 +156,37 @@ func run() error {
 	wg.Wait()
 	log.Info("relayd stopped")
 	return nil
+}
+
+// runSessionHousekeeping periodically deletes expired auth sessions so the
+// sessions table does not grow unboundedly.
+func runSessionHousekeeping(ctx context.Context, authSvc *auth.Service, log *slog.Logger, interval time.Duration) {
+	purge := func() {
+		purgeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		n, err := authSvc.PurgeExpired(purgeCtx)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Error("purge expired sessions", "error", err)
+			}
+			return
+		}
+		if n > 0 {
+			log.Info("purged expired sessions", "count", n)
+		}
+	}
+
+	purge()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purge()
+		}
+	}
 }
 
 // newLogHandler selects the log output format. JSON emits one object per

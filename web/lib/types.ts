@@ -33,6 +33,17 @@ export interface StartExecutionRequest {
   input: unknown;
 }
 
+export interface ListExecutionsParams {
+  status?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface ExecutionPage {
+  items: Execution[];
+  nextCursor?: string;
+}
+
 export type EventType =
   | "ExecutionStarted"
   | "ActivityScheduled"
