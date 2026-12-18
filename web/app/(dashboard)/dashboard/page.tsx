@@ -13,16 +13,24 @@ const FILTERS = ["all", "running", "waiting", "compensating", "completed", "fail
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; cursor?: string }>;
 }) {
-  const { status } = await searchParams;
+  const { status, cursor } = await searchParams;
+  const active = status && status !== "all" ? status : null;
 
   let executions: Execution[] = [];
+  let nextCursor: string | undefined;
   let error: string | null = null;
   let stats: Stats | null = null;
   let workflows: WorkflowInfo[] = [];
   try {
-    [executions, stats] = await Promise.all([api.listExecutions(), api.getStats()]);
+    const [page, nextStats] = await Promise.all([
+      api.listExecutionsPage({ status: active ?? undefined, limit: 25, cursor }),
+      api.getStats(),
+    ]);
+    executions = page.items;
+    nextCursor = page.nextCursor;
+    stats = nextStats;
   } catch (err) {
     error = err instanceof Error ? err.message : "The API is unreachable";
   }
@@ -37,8 +45,13 @@ export default async function DashboardPage({
     }
   }
 
-  const active = status && status !== "all" ? status : null;
-  const filtered = active ? executions.filter((execution) => execution.status === active) : executions;
+  const pageHref = (next?: string) => {
+    const params = new URLSearchParams();
+    if (active) params.set("status", active);
+    if (next) params.set("cursor", next);
+    const qs = params.toString();
+    return qs ? `/dashboard?${qs}` : "/dashboard";
+  };
 
   return (
     <section>
@@ -51,7 +64,8 @@ export default async function DashboardPage({
             Executions
           </h1>
           <p className="mt-3 text-[15px] text-steel">
-            {executions.length} execution{executions.length === 1 ? "" : "s"} recorded in the event log
+            Showing {executions.length} execution{executions.length === 1 ? "" : "s"}
+            {active ? ` (${active})` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -98,7 +112,30 @@ export default async function DashboardPage({
             })}
           </nav>
 
-          <ExecutionTable executions={filtered} />
+          <ExecutionTable executions={executions} />
+
+          {(cursor || nextCursor) && (
+            <div className="mt-6 flex items-center justify-between gap-4">
+              {cursor ? (
+                <Link
+                  href={pageHref()}
+                  className="rounded-[14px] border border-cloud bg-snow px-4 py-2.5 text-[14px] text-graphite transition-colors hover:border-mist"
+                >
+                  ← First page
+                </Link>
+              ) : (
+                <span />
+              )}
+              {nextCursor && (
+                <Link
+                  href={pageHref(nextCursor)}
+                  className="btn-obsidian px-4 py-2.5 text-[14px] font-normal"
+                >
+                  Next page →
+                </Link>
+              )}
+            </div>
+          )}
         </>
       )}
     </section>

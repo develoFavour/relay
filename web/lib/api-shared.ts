@@ -2,6 +2,7 @@ import type {
   ChaosState,
   Execution,
   ExecutionEvent,
+  ListExecutionsParams,
   StartExecutionRequest,
   Stats,
   WorkflowInfo,
@@ -30,13 +31,24 @@ export interface Me {
   absoluteExpiresAt?: string;
 }
 
+export function listExecutionsPath(params?: ListExecutionsParams): string {
+  if (!params) return "/executions";
+  const search = new URLSearchParams();
+  if (params.status) search.set("status", params.status);
+  if (params.limit) search.set("limit", String(params.limit));
+  if (params.cursor) search.set("cursor", params.cursor);
+  const qs = search.toString();
+  return qs ? `/executions?${qs}` : "/executions";
+}
+
 // createApi defines the endpoint surface once; transports only differ in
 // how a request is sent.
 export function createApi(request: Requester) {
   return {
     me: () => request<Me>("/auth/me"),
     listWorkflows: () => request<WorkflowInfo[]>("/workflows"),
-    listExecutions: () => request<Execution[]>("/executions"),
+    listExecutions: (params?: ListExecutionsParams) =>
+      request<Execution[]>(listExecutionsPath(params)),
     startExecution: (req: StartExecutionRequest) =>
       request<Execution>("/executions", { method: "POST", body: JSON.stringify(req) }),
     getExecution: (id: string) => request<Execution>(`/executions/${id}`),
