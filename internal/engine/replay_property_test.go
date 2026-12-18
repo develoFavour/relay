@@ -87,7 +87,7 @@ func planWorkflow(ops []propOp) sdk.WorkflowFunc {
 }
 
 // planHistory records the events a successful run of plan would leave.
-func planHistory(t *testing.T, execID uuid.UUID, startedAt time.Time, ops []propOp) []domain.Event {
+func planHistory(t testing.TB, execID uuid.UUID, startedAt time.Time, ops []propOp) []domain.Event {
 	t.Helper()
 
 	seq := 0

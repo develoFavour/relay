@@ -1,4 +1,4 @@
-.PHONY: up down dev build test test-race test-chaos fmt vet check clean
+.PHONY: up down dev build test test-race test-chaos bench fmt vet check clean
 
 # Start local Postgres.
 up:
@@ -24,6 +24,11 @@ test-race:
 # TEST_DATABASE_URL (the docker compose db by default on CI).
 test-chaos:
 	go test -count=1 -v -run Chaos ./internal/store/postgres
+
+# Engine and Postgres benchmarks. The Postgres benchmarks skip when
+# TEST_DATABASE_URL is unset.
+bench:
+	go test -run '^$$' -bench . -benchmem -benchtime=1s ./internal/engine ./internal/store/postgres
 
 fmt:
 	gofmt -w .

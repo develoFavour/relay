@@ -18,7 +18,7 @@ import (
 // newTestStore connects to TEST_DATABASE_URL, applies migrations, and
 // truncates the tables so each test starts clean. It skips when no
 // database is available (unit-only runs).
-func newTestStore(t *testing.T) *postgres.Store {
+func newTestStore(t testing.TB) *postgres.Store {
 	t.Helper()
 
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -41,7 +41,7 @@ func newTestStore(t *testing.T) *postgres.Store {
 	return postgres.New(pool)
 }
 
-func newExecution(t *testing.T) (domain.Execution, []domain.Event) {
+func newExecution(t testing.TB) (domain.Execution, []domain.Event) {
 	t.Helper()
 
 	now := time.Now().UTC().Truncate(time.Microsecond)

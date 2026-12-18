@@ -14,7 +14,7 @@ import (
 
 var replayBase = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
-func mustPayload(t *testing.T, v any) json.RawMessage {
+func mustPayload(t testing.TB, v any) json.RawMessage {
 	t.Helper()
 	payload, err := domain.EncodePayload(v)
 	if err != nil {
