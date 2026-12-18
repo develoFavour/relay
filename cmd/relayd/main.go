@@ -109,6 +109,7 @@ func run() error {
 	apiCfg := api.Config{
 		AllowedOrigins: cfg.CORSOrigins,
 		Auth:           authSvc,
+		SignupEnabled:  cfg.SignupEnabled,
 		APIToken:       cfg.APIToken,
 	}
 	if chaosCtl != nil {

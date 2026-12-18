@@ -26,6 +26,11 @@ const (
 
 func newAuthHandler(t *testing.T) http.Handler {
 	t.Helper()
+	return newAuthHandlerWithSignup(t, true)
+}
+
+func newAuthHandlerWithSignup(t *testing.T, signup bool) http.Handler {
+	t.Helper()
 
 	st := memory.New()
 	reg := engine.NewRegistry()
@@ -39,6 +44,7 @@ func newAuthHandler(t *testing.T) http.Handler {
 	}
 	return api.New(engine.New(st, reg, log, engine.Config{}), st, log, api.Config{
 		Auth:           svc,
+		SignupEnabled:  signup,
 		APIToken:       apiToken,
 		AllowedOrigins: []string{dashOrigin},
 	})
@@ -147,6 +153,85 @@ func TestLoginFailures(t *testing.T) {
 	rec = do(t, h, http.MethodPost, "/api/v1/auth/login", `{"email":`, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad body status = %d, want 400", rec.Code)
+	}
+}
+
+func TestSignupCreatesAccountAndSession(t *testing.T) {
+	t.Parallel()
+
+	h := newAuthHandler(t)
+	rec := do(t, h, http.MethodPost, "/api/v1/auth/signup",
+		`{"email":"Reviewer@Example.com","password":"correct horse"}`, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Data struct {
+			Token string `json:"token"`
+			User  struct {
+				ID    string `json:"id"`
+				Email string `json:"email"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode signup: %v", err)
+	}
+	if body.Data.Token == "" || body.Data.User.Email != "reviewer@example.com" || body.Data.User.ID == "" {
+		t.Fatalf("unexpected signup response: %+v", body.Data)
+	}
+
+	cookie := withCookie(body.Data.Token)
+	rec = do(t, h, http.MethodGet, "/api/v1/auth/me", "", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("me after signup status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "reviewer@example.com") {
+		t.Fatalf("me body = %s, want created account", rec.Body)
+	}
+
+	rec = do(t, h, http.MethodPost, "/api/v1/auth/signup",
+		`{"email":"reviewer@example.com","password":"another password"}`, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate signup status = %d, want 409 (body %s)", rec.Code, rec.Body)
+	}
+}
+
+func TestSignupValidationRateLimitAndFlag(t *testing.T) {
+	t.Parallel()
+
+	h := newAuthHandler(t)
+	cases := []string{
+		`{"email":"not-an-email","password":"correct horse"}`,
+		`{"email":"user@example.com","password":"short"}`,
+		`{"email":"user@example.com","password":"correct horse","bogus":true}`,
+	}
+	for _, body := range cases {
+		rec := do(t, h, http.MethodPost, "/api/v1/auth/signup", body, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("signup %s status = %d, want 400 (body %s)", body, rec.Code, rec.Body)
+		}
+	}
+
+	// A fresh email gets its own limiter bucket. Five failed signups trip it.
+	for range 5 {
+		rec := do(t, h, http.MethodPost, "/api/v1/auth/signup",
+			`{"email":"limited@example.com","password":"short"}`, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("limited attempt status = %d, want 400", rec.Code)
+		}
+	}
+	rec := do(t, h, http.MethodPost, "/api/v1/auth/signup",
+		`{"email":"limited@example.com","password":"correct horse"}`, nil)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited signup status = %d, want 429 (body %s)", rec.Code, rec.Body)
+	}
+
+	disabled := newAuthHandlerWithSignup(t, false)
+	rec = do(t, disabled, http.MethodPost, "/api/v1/auth/signup",
+		`{"email":"new@example.com","password":"correct horse"}`, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("disabled signup status = %d, want 403 (body %s)", rec.Code, rec.Body)
 	}
 }
 

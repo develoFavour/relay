@@ -6,6 +6,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Ensure neither variable leaks in from the developer's environment.
 	t.Setenv("HTTP_ADDR", "")
 	t.Setenv("PORT", "")
+	t.Setenv("SIGNUP_ENABLED", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -16,6 +17,20 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.WorkerCount != 4 {
 		t.Fatalf("WorkerCount = %d, want 4", cfg.WorkerCount)
+	}
+	if !cfg.SignupEnabled {
+		t.Fatal("SignupEnabled = false, want true by default for the public demo")
+	}
+}
+
+func TestLoadCanDisableSignup(t *testing.T) {
+	t.Setenv("SIGNUP_ENABLED", "false")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SignupEnabled {
+		t.Fatal("SignupEnabled = true, want false")
 	}
 }
 

@@ -24,6 +24,13 @@ var (
 	ErrInvalidSession = errors.New("invalid session")
 )
 
+// Signup password bounds. Passwords are not trimmed; spaces are allowed.
+const (
+	MinPasswordLength = 8
+	MaxPasswordLength = 256
+	maxEmailLength    = 254
+)
+
 // Store is the persistence the auth service needs. postgres.Store and
 // memory.Store implement it; the engine's store.Store stays focused.
 type Store interface {
@@ -119,7 +126,8 @@ func (s *Service) EnsureUser(ctx context.Context, email, password string) (domai
 // the only copy: the store keeps its hash.
 func (s *Service) Login(ctx context.Context, email, password, userAgent string) (LoginResult, error) {
 	email = normalizeEmail(email)
-	if !s.limiter.allow(email) {
+	key := "login:" + email
+	if !s.limiter.allow(key) {
 		return LoginResult{}, ErrTooManyAttempts
 	}
 
@@ -128,7 +136,7 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent string) 
 		// Spend the same hashing time as a real check to avoid leaking
 		// which emails exist.
 		_, _ = VerifyPassword(password, dummyHash)
-		s.limiter.fail(email)
+		s.limiter.fail(key)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if err != nil {
@@ -140,11 +148,41 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent string) 
 		return LoginResult{}, fmt.Errorf("verify password: %w", err)
 	}
 	if !ok {
-		s.limiter.fail(email)
+		s.limiter.fail(key)
 		return LoginResult{}, ErrInvalidCredentials
 	}
-	s.limiter.reset(email)
+	s.limiter.reset(key)
+	return s.startSession(ctx, user, userAgent)
+}
 
+// Signup validates new credentials, creates the account, and starts a
+// session. It is rate-limited per normalized email with the same rolling
+// window as login, limiting invalid input, duplicate registrations and
+// repeated attempts.
+func (s *Service) Signup(ctx context.Context, email, password, userAgent string) (LoginResult, error) {
+	normalized := normalizeEmail(email)
+	key := "signup:" + normalized
+	if !s.limiter.allow(key) {
+		return LoginResult{}, ErrTooManyAttempts
+	}
+	if err := ValidateSignup(normalized, password); err != nil {
+		s.limiter.fail(key)
+		return LoginResult{}, err
+	}
+
+	user, err := s.CreateUser(ctx, normalized, password)
+	if err != nil {
+		if errors.Is(err, domain.ErrDuplicate) || errors.Is(err, domain.ErrInvalid) {
+			s.limiter.fail(key)
+		}
+		return LoginResult{}, err
+	}
+	s.limiter.reset(key)
+	return s.startSession(ctx, user, userAgent)
+}
+
+// startSession mints a token and stores only its hash.
+func (s *Service) startSession(ctx context.Context, user domain.User, userAgent string) (LoginResult, error) {
 	token, err := NewSessionToken()
 	if err != nil {
 		return LoginResult{}, err

@@ -39,6 +39,7 @@ type Server struct {
 	store          store.Store
 	chaos          *chaos.Controller
 	auth           *auth.Service
+	signupEnabled  bool
 	apiToken       string
 	allowedOrigins []string
 	log            *slog.Logger
@@ -52,6 +53,8 @@ type Config struct {
 	Chaos *chaos.Controller
 	// Auth enables session authentication when non-nil.
 	Auth *auth.Service
+	// SignupEnabled allows POST /api/v1/auth/signup when Auth is set.
+	SignupEnabled bool
 	// APIToken authenticates machine clients via a bearer token.
 	APIToken string
 }
@@ -64,6 +67,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 		log:            log,
 		chaos:          cfg.Chaos,
 		auth:           cfg.Auth,
+		signupEnabled:  cfg.SignupEnabled,
 		apiToken:       cfg.APIToken,
 		allowedOrigins: cfg.AllowedOrigins,
 	}
@@ -79,6 +83,7 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 	mux.HandleFunc("GET /api/v1/executions/{id}/stream", s.handleStream)
 	if s.auth != nil {
 		mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+		mux.HandleFunc("POST /api/v1/auth/signup", s.handleSignup)
 		mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 		mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
 	}

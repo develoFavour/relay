@@ -38,7 +38,7 @@ func principalFrom(ctx context.Context) (principal, bool) {
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/health", "POST /api/v1/auth/login":
+		case "GET /api/v1/health", "POST /api/v1/auth/login", "POST /api/v1/auth/signup":
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -123,7 +123,40 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeData(w, http.StatusOK, map[string]any{
+	writeAuthResult(w, http.StatusOK, result)
+}
+
+// handleSignup creates a self-serve account and starts its session. It
+// returns the same token payload as login so the BFF can set the cookie.
+func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
+	if !s.signupEnabled {
+		writeError(w, http.StatusForbidden, "signup_disabled", "self-serve signup is disabled on this server")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	var req loginRequest
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "request body must be valid JSON: "+err.Error())
+		return
+	}
+
+	result, err := s.auth.Signup(r.Context(), req.Email, req.Password, r.UserAgent())
+	switch {
+	case errors.Is(err, auth.ErrTooManyAttempts):
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many signup attempts, try again later")
+		return
+	case err != nil:
+		s.writeEngineError(w, err)
+		return
+	}
+	writeAuthResult(w, http.StatusCreated, result)
+}
+
+func writeAuthResult(w http.ResponseWriter, status int, result auth.LoginResult) {
+	writeData(w, status, map[string]any{
 		"token":             result.Token,
 		"expiresAt":         result.Session.ExpiresAt,
 		"absoluteExpiresAt": result.Session.AbsoluteExpiresAt,

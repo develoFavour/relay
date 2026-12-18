@@ -29,6 +29,9 @@ type Config struct {
 	// AdminEmail/AdminPassword seed the dashboard account on boot.
 	AdminEmail    string
 	AdminPassword string
+	// SignupEnabled allows self-serve account registration. Defaults to
+	// true for the public demo; set false on private deployments.
+	SignupEnabled bool
 	// SessionTTL is the sliding session lifetime; SessionAbsoluteTTL caps it.
 	SessionTTL         time.Duration
 	SessionAbsoluteTTL time.Duration
@@ -66,6 +69,9 @@ func Load() (Config, error) {
 	cfg.APIToken = env("RELAY_API_TOKEN", "")
 	cfg.AdminEmail = env("ADMIN_EMAIL", "")
 	cfg.AdminPassword = env("ADMIN_PASSWORD", "")
+	if cfg.SignupEnabled, err = envBool("SIGNUP_ENABLED", true); err != nil {
+		return Config{}, err
+	}
 	if cfg.SessionTTL, err = envDuration("SESSION_TTL", 24*time.Hour); err != nil {
 		return Config{}, err
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/store/memory"
 )
 
@@ -133,5 +134,98 @@ func TestSessionSlidesAndExpiresAbsolutely(t *testing.T) {
 	now = now.Add(25 * time.Hour)
 	if _, err := svc.Authenticate(ctx, result.Token); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("expired session error = %v, want ErrInvalidSession", err)
+	}
+}
+
+func TestSignupValidatesInput(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	svc := newTestService(t, &now)
+	ctx := context.Background()
+
+	valid := []struct{ email, password string }{
+		{"new.user@example.com", "correct horse"},
+		{"USER+tag@sub.example.co.uk", "12345678"},
+	}
+	for _, tc := range valid {
+		if err := ValidateSignup(tc.email, tc.password); err != nil {
+			t.Errorf("ValidateSignup(%q, %q) = %v, want nil", tc.email, tc.password, err)
+		}
+	}
+
+	invalid := []struct{ name, email, password string }{
+		{"empty email", "", "correct horse"},
+		{"no at", "plainaddress", "correct horse"},
+		{"missing local", "@example.com", "correct horse"},
+		{"missing host dot", "user@localhost", "correct horse"},
+		{"display name", "Relay <user@example.com>", "correct horse"},
+		{"space in email", "us er@example.com", "correct horse"},
+		{"double dot host", "user@example..com", "correct horse"},
+		{"short password", "user@example.com", "1234567"},
+		{"long password", "user@example.com", string(make([]byte, MaxPasswordLength+1))},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateSignup(tc.email, tc.password); !errors.Is(err, domain.ErrInvalid) {
+				t.Fatalf("ValidateSignup error = %v, want domain.ErrInvalid", err)
+			}
+		})
+	}
+
+	if _, err := svc.Signup(ctx, "bad-email", "correct horse", ""); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("Signup bad email error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestSignupCreatesSessionAndRejectsDuplicate(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	svc := newTestService(t, &now)
+	ctx := context.Background()
+
+	result, err := svc.Signup(ctx, "Reviewer@Example.com", "correct horse", "browser")
+	if err != nil {
+		t.Fatalf("Signup: %v", err)
+	}
+	if result.User.Email != "reviewer@example.com" {
+		t.Fatalf("user email = %q, want normalized", result.User.Email)
+	}
+	if result.Token == "" {
+		t.Fatal("empty signup session token")
+	}
+	session, err := svc.Authenticate(ctx, result.Token)
+	if err != nil {
+		t.Fatalf("Authenticate signup session: %v", err)
+	}
+	if session.UserID != result.User.ID {
+		t.Fatalf("session user = %s, want %s", session.UserID, result.User.ID)
+	}
+
+	if _, err := svc.Signup(ctx, "reviewer@example.com", "another password", ""); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate Signup error = %v, want ErrDuplicate", err)
+	}
+}
+
+func TestSignupRateLimited(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	svc := newTestService(t, &now)
+	ctx := context.Background()
+
+	for range limiterMax {
+		if _, err := svc.Signup(ctx, "limited@example.com", "short", ""); !errors.Is(err, domain.ErrInvalid) {
+			t.Fatalf("invalid signup error = %v, want ErrInvalid", err)
+		}
+	}
+	if _, err := svc.Signup(ctx, "limited@example.com", "correct horse", ""); !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("limited signup error = %v, want ErrTooManyAttempts", err)
+	}
+
+	now = now.Add(limiterWindow + time.Second)
+	if _, err := svc.Signup(ctx, "limited@example.com", "correct horse", ""); err != nil {
+		t.Fatalf("signup after window: %v", err)
 	}
 }
