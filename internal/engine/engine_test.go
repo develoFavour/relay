@@ -663,3 +663,62 @@ func TestStartValidatesRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestFailExecutionDuringCancellationFinalizesCancelled(t *testing.T) {
+	t.Parallel()
+
+	eng, st := newTestEngine(t)
+	ctx := context.Background()
+
+	exec, err := eng.Start(ctx, engine.StartRequest{Workflow: testWorkflowName, Version: 1})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := eng.Cancel(ctx, exec.ID, "user withdrew"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	// Simulate a workflow/timer task exhausting its retries after the
+	// cancel request moved the projection to cancelling.
+	cause := errors.New("workflow task exhausted")
+	if err := eng.FailExecution(ctx, exec.ID, cause); err != nil {
+		t.Fatalf("fail execution: %v", err)
+	}
+
+	got, err := st.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	if got.Status != domain.StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", got.Status)
+	}
+	if got.Error != cause.Error() {
+		t.Fatalf("error = %q, want %q", got.Error, cause.Error())
+	}
+
+	events, err := st.LoadEvents(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("load events: %v", err)
+	}
+	var cancelledPayload domain.WorkflowCancelled
+	var cancelled, failed int
+	for _, ev := range events {
+		switch ev.Type {
+		case domain.EventWorkflowCancelled:
+			cancelled++
+			if err := json.Unmarshal(ev.Payload, &cancelledPayload); err != nil {
+				t.Fatalf("decode cancelled payload: %v", err)
+			}
+		case domain.EventWorkflowFailed:
+			failed++
+		}
+	}
+	if cancelled != 1 || failed != 0 {
+		t.Fatalf("terminal events: cancelled=%d failed=%d, want 1 and 0", cancelled, failed)
+	}
+	if cancelledPayload.Reason != "user withdrew" {
+		t.Fatalf("cancelled reason = %q, want %q", cancelledPayload.Reason, "user withdrew")
+	}
+	if cancelledPayload.Error != cause.Error() {
+		t.Fatalf("cancelled error = %q, want %q", cancelledPayload.Error, cause.Error())
+	}
+}

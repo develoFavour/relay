@@ -547,8 +547,28 @@ func (e *Engine) appendActivityFailure(ctx context.Context, executionID uuid.UUI
 	return e.appendFact(ctx, executionID, domain.EventActivityFailed, payload, dedupKey)
 }
 
+// failExecution records a terminal outcome when retries are exhausted or a
+// workflow cannot run. If cancellation is active, it finalizes as cancelled
+// (carrying the failure) instead of moving cancelling to an illegal failed
+// state.
 func (e *Engine) failExecution(ctx context.Context, exec domain.Execution, cause error) error {
-	payload, err := domain.EncodePayload(domain.WorkflowFailed{Error: cause.Error()})
+	now := e.cfg.Clock().UTC()
+	eventType := domain.EventWorkflowFailed
+	status := domain.StatusFailed
+	var (
+		payload json.RawMessage
+		err     error
+	)
+	if exec.Status == domain.StatusCancelling {
+		eventType = domain.EventWorkflowCancelled
+		status = domain.StatusCancelled
+		payload, err = domain.EncodePayload(domain.WorkflowCancelled{
+			Reason: e.cancelReason(ctx, exec.ID),
+			Error:  cause.Error(),
+		})
+	} else {
+		payload, err = domain.EncodePayload(domain.WorkflowFailed{Error: cause.Error()})
+	}
 	if err != nil {
 		return err
 	}
@@ -556,13 +576,33 @@ func (e *Engine) failExecution(ctx context.Context, exec domain.Execution, cause
 		ExecutionID: exec.ID,
 		ExpectedSeq: exec.CurrentSeq,
 		Events: []domain.Event{{
-			ExecutionID: exec.ID, Type: domain.EventWorkflowFailed,
-			Payload: payload, CreatedAt: e.cfg.Clock().UTC(),
+			ExecutionID: exec.ID, Type: eventType,
+			Payload: payload, CreatedAt: now,
 		}},
-		Projection: &store.ExecutionProjection{Status: domain.StatusFailed, Error: cause.Error()},
+		Projection: &store.ExecutionProjection{Status: status, Error: cause.Error()},
 	})
 	if errors.Is(err, domain.ErrConcurrentUpdate) {
 		return nil
 	}
 	return err
+}
+
+// cancelReason returns the first recorded cancellation reason, or "" if
+// history cannot be read. Recording the terminal failure matters more than
+// preserving its reason.
+func (e *Engine) cancelReason(ctx context.Context, id uuid.UUID) string {
+	history, err := e.store.LoadEvents(ctx, id)
+	if err != nil {
+		return ""
+	}
+	for _, ev := range history {
+		if ev.Type != domain.EventWorkflowCancelRequested {
+			continue
+		}
+		p, err := domain.DecodePayload[domain.WorkflowCancelRequested](ev)
+		if err == nil {
+			return p.Reason
+		}
+	}
+	return ""
 }
