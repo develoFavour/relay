@@ -2,25 +2,29 @@
 
 A small, readable **durable execution engine** in Go.
 
-You write a multi-step process as ordinary Go code. Relay records every decision in an
-append-only event log, so if the server crashes halfway through, it replays the log and
-resumes exactly where it left off. Idempotency keys make side effects (payments, emails,
-provisioning) take effect **once**, even when execution happens more than once.
+You write a multi-step process as ordinary Go code. Relay records every decision and
+outcome in an append-only event log, so if the server crashes halfway through it replays
+the log and resumes from the last durable step. Every activity call gets a stable
+idempotency key; activities that honor it can make side effects (payments, emails,
+provisioning) take effect **once**, even when the activity body runs more than once.
 
 It is built to be understood end to end: a reference implementation of the machinery
 behind Temporal, Cadence, and Step Functions, small enough to read in an afternoon.
 
 ## Status
 
-Week 1 foundation: event-sourced execution, deterministic replay, a Postgres-backed task
-queue, worker pool, HTTP API, and an example workflow. Weeks 2–6 added leases and retries,
-timers, signals, sagas, cancellation with compensation, the CLI, the live Next.js dashboard,
-and session authentication behind a BFF proxy. See [Roadmap](#roadmap).
+Weeks 1–7 are implemented: event-sourced execution, deterministic replay, a
+Postgres-backed task queue, worker pool, HTTP API, leases and retries, timers, signals,
+sagas, cancellation with compensation, the CLI, the live Next.js dashboard, session
+authentication behind a BFF, property tests, a chaos suite, benchmarks, and the
+architecture doc. Week 8's demo video, written walkthrough and v0.1.0 tag remain; the
+live deployment is already up. See [Roadmap](#roadmap).
 
 **Live demo:** dashboard at [relay-five-henna.vercel.app](https://relay-five-henna.vercel.app)
-(API at `relay-api-fos6.onrender.com`). Both run on free tiers; the Render instance
-sleeps after inactivity, so the first request can take ~50 s to wake. Demo
-credentials are kept out of the repository.
+(API at `relay-api-fos6.onrender.com`). All three pieces (Vercel, Render, Neon) run on free
+tiers; the Render instance sleeps after inactivity, so the first request can take ~50 s
+to wake, and workers and timers do not progress while it is asleep. Durable state remains
+in Postgres. Demo credentials are kept out of the repository.
 
 ## How it works
 
@@ -42,13 +46,14 @@ credentials are kept out of the repository.
 2. **A workflow task replays** the workflow function against the event history.
    Recorded activity results are returned as-is; a new activity call becomes an
    `ActivityScheduled` event plus an activity task, and the replay blocks.
-3. **An activity task** runs the side effect and records `ActivityCompleted` or
-   `ActivityFailed`, then wakes the workflow.
+3. **An activity task** runs the side effect; its outcome is recorded as
+   `ActivityCompleted`, or `ActivityFailed` after a permanent failure or exhausted
+   retries, then the workflow is woken.
 4. **Replay resumes**: the workflow sees the recorded result and continues. If it
    returns, `WorkflowCompleted` is appended and the execution is done.
 
-The event log is the source of truth; the `executions` row is a projection that can be
-rebuilt from it.
+The event log is the source of truth; the `executions` row is a projection cache
+written in the same transaction as the events.
 
 ### Core concepts
 
@@ -67,6 +72,8 @@ cmd/relayd            wiring, graceful shutdown
 cmd/relay-cli         command-line client
 internal/
   api                 HTTP handlers + middleware (stdlib router, SSE)
+  auth                argon2id passwords, revocable sessions, login limiter
+  chaos               in-memory fault injection for demos and tests
   cli                 CLI commands (pure I/O, testable)
   config              environment configuration
   domain              entities, event types, state rules (no dependencies)
@@ -78,7 +85,7 @@ internal/
 sdk                   public authoring surface for workflows/activities
 examples/hello        example workflow + activity
 examples/travel       saga demo: timer, approval signal, compensation
-web/                  Next.js dashboard (server-rendered pages + live islands)
+web/                  Next.js dashboard (server components + live islands + BFF routes)
 ```
 
 Dependency direction points inward: `api` and `worker` depend on `engine`;
@@ -90,23 +97,30 @@ Requires Go 1.27+ and Docker.
 
 ```bash
 docker compose up -d db          # Postgres on host port 55433
+export RELAY_API_TOKEN=dev-api-token
+export ADMIN_EMAIL=admin@relay.local ADMIN_PASSWORD=dev-admin-password
 go run ./cmd/relayd             # API + workers on :8080
 ```
 
-Start a workflow:
+Start a workflow (bearer token shown explicitly for clarity):
 
 ```bash
 curl -s -X POST localhost:8080/api/v1/executions \
   -H 'content-type: application/json' \
+  -H 'Authorization: Bearer dev-api-token' \
   -d '{"workflow":"hello","version":1,"input":{"name":"favour"}}'
 ```
 
 Then fetch it (the worker pool completes it in milliseconds):
 
 ```bash
-curl -s localhost:8080/api/v1/executions/<id>
-curl -s localhost:8080/api/v1/executions/<id>/events
+curl -s -H 'Authorization: Bearer dev-api-token' localhost:8080/api/v1/executions/<id>
+curl -s -H 'Authorization: Bearer dev-api-token' localhost:8080/api/v1/executions/<id>/events
 ```
+
+Without `ADMIN_EMAIL`/`ADMIN_PASSWORD` and `RELAY_API_TOKEN`, the API stays
+running, `/api/v1/health` works, and every other route returns `401` (login has
+no seeded account to accept). See [Configuration](#configuration).
 
 ### Dashboard
 
@@ -124,15 +138,18 @@ npm run dev                     # http://localhost:3000
 - `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
   signal/cancel actions, chaos controls
 
-It reads the API from `API_URL`, defaulting to `http://localhost:8080`.
-Every API call goes through the dashboard's same-origin BFF proxy
-(`/api/relay/*`), which forwards the session cookie to the Go API; the API
-never has to be reachable from the browser.
+It reads the API server-side from `API_URL`, defaulting to `http://localhost:8080`.
+Server components call the Go API directly and forward the incoming session
+cookie; browser islands, actions and SSE use same-origin BFF route handlers
+(`/api/relay/*`, `/api/auth/login`, `/api/auth/logout`). The browser never needs
+to know the API origin or hold a bearer token.
 
-The control plane is gated by a real session: `/signin` exchanges the seeded
-admin credentials for a session token stored in an HttpOnly cookie
-(`relay_session`). The session slides on activity and expires absolutely after
-`SESSION_ABSOLUTE_TTL`. Machine clients (CLI, scripts) authenticate with
+The control plane is gated by a real session: `/signin` posts to
+`/api/auth/login`, which exchanges the seeded admin credentials at the Go API
+for a session token stored in a first-party `HttpOnly`, `SameSite=Lax` cookie
+(`relay_session`, `Secure` in production). Sessions slide on activity and are
+hard-capped by `SESSION_ABSOLUTE_TTL`; logout revokes the database session and
+clears the cookie. Machine clients (CLI, scripts) authenticate with
 `Authorization: Bearer $RELAY_API_TOKEN` instead.
 
 ## API
@@ -156,8 +173,9 @@ admin credentials for a session token stored in an HttpOnly cookie
 
 All requests except `/api/v1/health` and `/api/v1/auth/login` require either a
 session cookie (`relay_session`) or `Authorization: Bearer $RELAY_API_TOKEN`.
-Cookie-authenticated mutations from an `Origin` outside `CORS_ORIGINS` are
-rejected with `403`.
+Cookie-authenticated mutations that present an `Origin` header outside
+`CORS_ORIGINS` are rejected with `403`; bearer requests are exempt from the
+cookie origin check.
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure.
@@ -183,7 +201,9 @@ overridden with `-api URL`. When the API requires authentication, export
 
 ## Configuration
 
-All environment variables are optional for local development; see `.env.example`.
+All environment variables have defaults; `.env.example` lists a working local
+set. `relayd` does **not** load `.env` automatically — export the variables in
+your shell or platform settings.
 
 | Variable | Default |
 | --- | --- |
@@ -203,27 +223,47 @@ All environment variables are optional for local development; see `.env.example`
 | `SESSION_TTL` | `24h` |
 | `SESSION_ABSOLUTE_TTL` | `720h` |
 
+With no admin seeded and no `RELAY_API_TOKEN`, every route except health and
+login is locked (and login has no account to authenticate). `CHAOS_ENABLED`
+exposes destructive test controls behind auth; leave it off on public
+deployments.
+
 ## Deployment
 
 The API ships as a single Docker image from the root `Dockerfile` (static
 binary on distroless); the dashboard deploys to Vercel with one server-side
-`API_URL` variable. [docs/deployment.md](docs/deployment.md) walks through a
-free-tier setup: Neon Postgres, Fly.io (or Render) for `relayd`, and Vercel
-for the dashboard, plus post-deploy checks and operational limits.
+`API_URL` variable. [docs/deployment.md](docs/deployment.md) walks through the
+live free-tier topology (Neon Postgres, Render for `relayd`, Vercel for the
+dashboard), a Fly.io alternative, post-deploy checks, rotation, and the
+free-tier sleep limits.
 
 ## Testing
 
 ```bash
-go test ./...                                        # unit + in-memory tests
+# Unit, property, engine/SDK and in-memory adapter tests:
+go test ./...                                        # Postgres tests skip without TEST_DATABASE_URL
 
-# Integration tests against real Postgres:
+# Real Postgres integration + chaos suite + benchmarks:
 docker compose up -d db
 $env:TEST_DATABASE_URL="postgres://relay:relay@localhost:55433/relay?sslmode=disable"   # PowerShell
-go test ./...
+go test ./...                                        # includes Postgres adapter + chaos suite
+go test -count=1 -v -run Chaos ./internal/store/postgres          # chaos suite only
+go test ./internal/engine -run '^$' -bench . -benchmem -benchtime=1s -count=3
+go test ./internal/store/postgres -run '^$' -bench . -benchmem -benchtime=1s -count=3
 ```
 
-`TEST_DATABASE_URL` gates the Postgres adapter tests; without it they skip.
-CI runs the suite with the race detector against a Postgres service container.
+On Linux/macOS use `export TEST_DATABASE_URL=...`; `make test-chaos` and
+`make bench` wrap the same commands. `TEST_DATABASE_URL` gates the real-Postgres
+integration tests, chaos suite, and DB benchmarks. Their fixtures migrate and
+truncate the tables, so do not point them at a shared or live database, and
+stop any local `relayd` using that database first because its running workers
+can steal tasks the chaos tests expect to claim. Property tests and the chaos
+suite are described in
+[docs/architecture.md](docs/architecture.md#14-evidence-and-verification), and
+measured benchmark results and caveats are in [docs/benchmarks.md](docs/benchmarks.md).
+
+CI runs `gofmt`, `go vet`, `go test -race ./...` against a Postgres service
+container, and `go build ./...`.
 
 > Windows note: `go test -race` needs cgo and a C toolchain. Without one, run plain
 > `go test ./...`; CI (Linux) runs the race detector.
@@ -246,8 +286,8 @@ CI runs the suite with the race detector against a Postgres service container.
 - [x] **Week 4** — polished Go SDK, SSE stream, CLI
 - [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
 - [x] **Week 6** — cancellation with compensation, replay scrubber, chaos controls, metrics
-- [ ] **Week 7** — benchmarks, chaos suite, property tests, architecture doc
-- [ ] **Week 8** — deployment, demo video, write-up
+- [x] **Week 7** — property tests, chaos suite, benchmarks, production architecture doc
+- [ ] **Week 8** — demo video, written walkthrough, v0.1.0 tag (live deployment complete)
 
 ## License
 
