@@ -83,28 +83,48 @@ func (e *Engine) Workflows() []WorkflowInfo {
 
 // StartRequest describes a new execution.
 type StartRequest struct {
-	Workflow string
-	Version  int
-	Input    json.RawMessage
+	Workflow       string
+	Version        int
+	Input          json.RawMessage
+	IdempotencyKey string
 }
 
 // Start creates an execution and enqueues its first workflow task.
+// When req.IdempotencyKey is set and an execution was already created with
+// that key, Start returns the existing execution.
 func (e *Engine) Start(ctx context.Context, req StartRequest) (domain.Execution, error) {
+	exec, _, err := e.StartIdempotent(ctx, req)
+	return exec, err
+}
+
+// StartIdempotent creates an execution or returns an existing one matching
+// req.IdempotencyKey. The bool reports whether a new execution was created.
+func (e *Engine) StartIdempotent(ctx context.Context, req StartRequest) (domain.Execution, bool, error) {
 	if req.Workflow == "" {
-		return domain.Execution{}, fmt.Errorf("%w: workflow is required", domain.ErrInvalid)
+		return domain.Execution{}, false, fmt.Errorf("%w: workflow is required", domain.ErrInvalid)
 	}
 	if req.Version < 1 {
-		return domain.Execution{}, fmt.Errorf("%w: version must be >= 1", domain.ErrInvalid)
+		return domain.Execution{}, false, fmt.Errorf("%w: version must be >= 1", domain.ErrInvalid)
 	}
 	if len(req.Input) == 0 {
 		req.Input = json.RawMessage(`{}`)
 	}
 	if !json.Valid(req.Input) {
-		return domain.Execution{}, fmt.Errorf("%w: input must be valid JSON", domain.ErrInvalid)
+		return domain.Execution{}, false, fmt.Errorf("%w: input must be valid JSON", domain.ErrInvalid)
 	}
 	if _, ok := e.registry.Workflow(req.Workflow, req.Version); !ok {
-		return domain.Execution{}, fmt.Errorf("%w: workflow %q v%d is not registered",
+		return domain.Execution{}, false, fmt.Errorf("%w: workflow %q v%d is not registered",
 			domain.ErrInvalid, req.Workflow, req.Version)
+	}
+
+	if req.IdempotencyKey != "" {
+		existing, err := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey)
+		if err == nil {
+			return existing, false, nil
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return domain.Execution{}, false, err
+		}
 	}
 
 	now := e.cfg.Clock().UTC()
@@ -113,7 +133,7 @@ func (e *Engine) Start(ctx context.Context, req StartRequest) (domain.Execution,
 		Workflow: req.Workflow, Version: req.Version, Input: req.Input, StartedAt: now,
 	})
 	if err != nil {
-		return domain.Execution{}, err
+		return domain.Execution{}, false, err
 	}
 
 	exec := domain.Execution{
@@ -122,6 +142,7 @@ func (e *Engine) Start(ctx context.Context, req StartRequest) (domain.Execution,
 		WorkflowVersion: req.Version,
 		Status:          domain.StatusPending,
 		Input:           req.Input,
+		IdempotencyKey:  req.IdempotencyKey,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -131,9 +152,15 @@ func (e *Engine) Start(ctx context.Context, req StartRequest) (domain.Execution,
 	tasks := []domain.Task{e.newWorkflowTask(execID, now)}
 
 	if err := e.store.CreateExecution(ctx, exec, events, tasks); err != nil {
-		return domain.Execution{}, err
+		if errors.Is(err, domain.ErrDuplicate) && req.IdempotencyKey != "" {
+			existing, lookupErr := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey)
+			if lookupErr == nil {
+				return existing, false, nil
+			}
+		}
+		return domain.Execution{}, false, err
 	}
-	return exec, nil
+	return exec, true, nil
 }
 
 // ProcessWorkflowTask replays one execution and persists its decisions.

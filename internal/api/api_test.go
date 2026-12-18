@@ -415,3 +415,137 @@ func TestWorkflowsListsRegisteredVersions(t *testing.T) {
 		t.Fatalf("unexpected workflows: %+v", body.Data)
 	}
 }
+
+func TestStartIdempotencyKey(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+
+	doStart := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/executions",
+			strings.NewReader(`{"workflow":"hello","version":1,"input":{}}`))
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	first := doStart("req-123")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first start status = %d, want 201: %s", first.Code, first.Body)
+	}
+	second := doStart("req-123")
+	if second.Code != http.StatusOK {
+		t.Fatalf("second start status = %d, want 200: %s", second.Code, second.Body)
+	}
+
+	var firstBody, secondBody struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstBody); err != nil {
+		t.Fatalf("decode first: %v", err)
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &secondBody); err != nil {
+		t.Fatalf("decode second: %v", err)
+	}
+	if firstBody.Data.ID == "" || firstBody.Data.ID != secondBody.Data.ID {
+		t.Fatalf("idempotent start returned different IDs: %q vs %q", firstBody.Data.ID, secondBody.Data.ID)
+	}
+}
+
+func TestListExecutionsFilterAndPagination(t *testing.T) {
+	t.Parallel()
+
+	h := newHandler(t)
+
+	var ids []string
+	for range 3 {
+		rec := serve(t, h, http.MethodPost, "/api/v1/executions", `{"workflow":"hello","version":1,"input":{}}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body)
+		}
+		var body struct {
+			Data struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		ids = append(ids, body.Data.ID)
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Cancel the oldest execution so status filtering distinguishes it.
+	cancelRec := serve(t, h, http.MethodPost, "/api/v1/executions/"+ids[0]+"/cancel", `{"reason":"test"}`)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", cancelRec.Code, cancelRec.Body)
+	}
+
+	// Filter by cancelling (no worker pool is running to finalize it).
+	rec := serve(t, h, http.MethodGet, "/api/v1/executions?status=cancelling", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered list status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var filtered struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &filtered)
+	if len(filtered.Data) != 1 || filtered.Data[0].ID != ids[0] {
+		t.Fatalf("unexpected cancelling filter results: %+v", filtered.Data)
+	}
+
+	// Paginate all 3 with limit=2.
+	page1Rec := serve(t, h, http.MethodGet, "/api/v1/executions?limit=2", "")
+	if page1Rec.Code != http.StatusOK {
+		t.Fatalf("page1 status = %d, body = %s", page1Rec.Code, page1Rec.Body)
+	}
+	var page1 struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Meta struct {
+			NextCursor string `json:"nextCursor"`
+		} `json:"meta"`
+	}
+	_ = json.Unmarshal(page1Rec.Body.Bytes(), &page1)
+	if len(page1.Data) != 2 || page1.Meta.NextCursor == "" {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+	if page1Rec.Header().Get("X-Next-Cursor") != page1.Meta.NextCursor {
+		t.Fatalf("missing or mismatched X-Next-Cursor header")
+	}
+
+	page2Rec := serve(t, h, http.MethodGet, "/api/v1/executions?limit=2&cursor="+page1.Meta.NextCursor, "")
+	if page2Rec.Code != http.StatusOK {
+		t.Fatalf("page2 status = %d, body = %s", page2Rec.Code, page2Rec.Body)
+	}
+	var page2 struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Meta *struct {
+			NextCursor string `json:"nextCursor"`
+		} `json:"meta"`
+	}
+	_ = json.Unmarshal(page2Rec.Body.Bytes(), &page2)
+	if len(page2.Data) != 1 || page2.Meta != nil {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+	if page2.Data[0].ID == page1.Data[0].ID || page2.Data[0].ID == page1.Data[1].ID {
+		t.Fatalf("page2 repeated an item from page1")
+	}
+
+	// Invalid query parameters fail with 400.
+	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?status=bogus", ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("bad status filter = %d, want 400", bad.Code)
+	}
+	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?cursor=not-base64!", ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("bad cursor = %d, want 400", bad.Code)
+	}
+}
