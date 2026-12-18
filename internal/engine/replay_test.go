@@ -301,6 +301,48 @@ func TestReplayStopsAtSignalOnCancel(t *testing.T) {
 	}
 }
 
+func TestReplayDetectsUnconsumedTimer(t *testing.T) {
+	t.Parallel()
+
+	exec := domain.Execution{
+		ID:        uuid.MustParse("44444444-4444-4444-4444-444444444444"),
+		CreatedAt: replayBase,
+	}
+	fireAt := replayBase.Add(time.Hour)
+	history := []domain.Event{
+		{
+			ExecutionID: exec.ID, Seq: 1, Type: domain.EventExecutionStarted,
+			Payload: mustPayload(t, domain.ExecutionStarted{Workflow: "wf", Version: 1, StartedAt: replayBase}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 2, Type: domain.EventTimerStarted,
+			Payload: mustPayload(t, domain.TimerStarted{DurationNs: int64(time.Hour), FireAt: fireAt}),
+		},
+		{
+			ExecutionID: exec.ID, Seq: 3, Type: domain.EventTimerFired,
+			Payload: mustPayload(t, domain.TimerFired{FiredAt: fireAt}),
+		},
+	}
+	// The code no longer sleeps even though history recorded a timer.
+	workflow := func(*sdk.Context, json.RawMessage) (any, error) { return "done", nil }
+
+	r, err := newReplay(exec, history)
+	if err != nil {
+		t.Fatalf("newReplay: %v", err)
+	}
+	cmds := runWorkflow(workflow, r, nil)
+	if len(cmds) != 1 {
+		t.Fatalf("got %d commands, want 1", len(cmds))
+	}
+	fail, ok := cmds[0].(failWorkflow)
+	if !ok {
+		t.Fatalf("command = %T, want failWorkflow", cmds[0])
+	}
+	if !errors.Is(fail.err, ErrNonDeterministic) {
+		t.Fatalf("error = %v, want ErrNonDeterministic", fail.err)
+	}
+}
+
 func TestReplayRejectsCorruptHistory(t *testing.T) {
 	t.Parallel()
 

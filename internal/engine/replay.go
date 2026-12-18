@@ -290,6 +290,11 @@ func runWorkflow(fn sdk.WorkflowFunc, r *replay, input json.RawMessage) (cmds []
 			"%w: workflow finished after %d activity calls but history has %d",
 			ErrNonDeterministic, r.next, len(r.records))})
 	}
+	if r.nextTimer != len(r.timers) {
+		return append(r.commands, failWorkflow{err: fmt.Errorf(
+			"%w: workflow finished after %d timer calls but history has %d",
+			ErrNonDeterministic, r.nextTimer, len(r.timers))})
+	}
 	payload, marshalErr := json.Marshal(result)
 	if marshalErr != nil {
 		return append(r.commands, failWorkflow{err: fmt.Errorf("encode workflow result: %w", marshalErr)})
