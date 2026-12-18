@@ -28,9 +28,10 @@ export default async function SignInPage({
           <p className="text-[12px] uppercase tracking-[0.2em] text-ember">Control plane</p>
           <h1 className="mt-3 text-[32px] font-semibold leading-[1.2] text-obsidian">Sign in</h1>
           <p className="mt-2 text-[14px] leading-[1.5] text-steel">
-            Use the admin account configured on the server.
+            Open the live control plane, or create a free account in seconds to start and inspect
+            workflows.
           </p>
-          <SignInForm next={target} />
+          <SignInForm next={target} mode="signin" />
         </div>
 
         <p className="mt-6 text-center text-[13px] text-fog">
