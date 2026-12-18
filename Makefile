@@ -1,4 +1,4 @@
-.PHONY: up down dev build test test-race fmt vet check clean
+.PHONY: up down dev build test test-race test-chaos fmt vet check clean
 
 # Start local Postgres.
 up:
@@ -19,6 +19,11 @@ test:
 
 test-race:
 	go test -race ./...
+
+# Resilience suite against the real Postgres + worker pool. Needs
+# TEST_DATABASE_URL (the docker compose db by default on CI).
+test-chaos:
+	go test -count=1 -v -run Chaos ./internal/store/postgres
 
 fmt:
 	gofmt -w .
