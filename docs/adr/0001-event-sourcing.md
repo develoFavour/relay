@@ -20,7 +20,9 @@ cached for reads. Replay reconstructs state by folding the event history.
 
 - Crash recovery is "replay from history", not "guess from a row".
 - Debugging is possible: the history explains any state.
-- Projections can be rebuilt by replaying events.
-- Storage grows with history; retention policies will be needed later.
+- Projections are written in the same transaction as events; there is no
+  projection-rebuild command yet.
+- Storage grows with history; there is no event retention or compaction policy
+  yet (task rows are the only data purged today).
 - Every new behavior must be expressed as an event, which is a deliberate design
   constraint: events are the contract with replay.

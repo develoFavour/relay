@@ -25,5 +25,8 @@ Execution is **at-least-once**. Safety comes from **idempotency**:
   the activity honors its key.
 - The contract is explicit in the SDK (`ActivityInput.IdempotencyKey`) and must be
   documented for every activity author.
-- Recorded results can additionally be deduplicated in storage, which is planned for
-  Week 2.
+- Recorded outcomes are additionally deduplicated in storage: `activity_results` is
+  keyed by the same idempotency key, and a duplicate outcome append is rejected inside
+  the append transaction. This deduplicates the event log, not activity invocation; a
+  redelivered activity may still run its body again, so the external side effect
+  remains the activity's responsibility.

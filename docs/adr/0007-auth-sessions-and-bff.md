@@ -28,16 +28,18 @@ must not be publicly open. Options considered:
 - **Sliding expiry with an absolute cap**: sessions expire after `SESSION_TTL`
   (default 24h) of inactivity and are renewed once past half that window;
   `SESSION_ABSOLUTE_TTL` (default 30d) can never be extended.
-- **Login rate limiting**: 5 failed attempts per email in a 15-minute window,
-  even with the correct password once limited. In-memory per process (see
-  consequences).
+- **Login rate limiting**: 5 failed attempts per email in a rolling 15-minute
+  window, even with the correct password once limited. In-memory per process
+  (see consequences).
 - **Two principals**: the browser authenticates with the `relay_session`
   cookie; the CLI and scripts use `Authorization: Bearer $RELAY_API_TOKEN`,
-  compared in constant time. `/api/v1/health` and the auth endpoints are public;
-  everything else requires a principal.
+  compared in constant time. `GET /api/v1/health` and
+  `POST /api/v1/auth/login` are public; everything else — including
+  `/api/v1/auth/me` and `/api/v1/auth/logout` — requires a principal.
 - **CSRF**: cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` in production.
-  Mutating requests that present an `Origin` header outside `CORS_ORIGINS` are
-  rejected with 403. Same-site GETs cannot mutate state.
+  Cookie-authenticated mutating requests that present an `Origin` header
+  outside `CORS_ORIGINS` are rejected with 403. Bearer-token requests are not
+  subject to the cookie origin check. Same-site GETs cannot mutate state.
 - **BFF proxy**: the dashboard exposes same-origin Next.js route handlers
   (`/api/relay/[...path]`, `/api/auth/login`, `/api/auth/logout`). The login
   route exchanges credentials for a session at the Go API and sets the

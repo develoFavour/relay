@@ -21,9 +21,11 @@ leave a charged card behind, contradicting the reason sagas exist.
   projection moves through `compensating` to `cancelled`.
 - The engine finalizes a workflow that finishes after a cancel request as
   `WorkflowCancelled` (carrying any error in the payload), never as
-  `WorkflowCompleted`/`WorkflowFailed`.
-- Signals are rejected while `cancelling`, so a late signal cannot rewind a recorded
-  compensation path.
+  `WorkflowCompleted`/`WorkflowFailed`. Retry exhaustion of a workflow or timer
+  task while cancellation is active follows the same rule, recording
+  `WorkflowCancelled` with the failure.
+- New signals are rejected while `cancelling`, so a late signal cannot rewind a
+  recorded compensation path.
 
 ## Consequences
 

@@ -24,7 +24,9 @@ events, never from the wall clock.
 - Timers inherit leases, heartbeats, the reaper, retries, and backoff from the queue:
   one mechanism to reason about and no parallel scheduler to operate.
 - The timer row is observable and debuggable like any other task.
-- Visibility uses the application clock, so sub-second precision can drift under
-  clock skew. Durable sleeps are a scheduling mechanism, not a hard deadline
-  guarantee; long sleeps (seconds to days) are unaffected.
+- The intended fire time is computed from the application clock, while the queue
+  claim compares `visible_at` against the database clock. Clock skew between them,
+  polling intervals and worker availability can shift firing; durable sleeps are a
+  scheduling mechanism, not a hard real-time deadline. A sleeping free-tier instance
+  delays firing until it wakes.
 - If a broker replaces Postgres later, timers move with the queue.
