@@ -140,6 +140,8 @@ npm run dev                     # http://localhost:3000
 ```
 
 - `/` — landing page
+- `/docs` — developer docs: adoption path, quickstart, SDK guide, REST API reference,
+  environment variables, CLI and honest platform boundaries
 - `/dashboard` — control plane: the signed-in account's executions, server-filtered and cursor
   paginated with queue stats, plus a Start Execution drawer populated from
   `GET /api/v1/workflows` (curated Travel Booking/Hello presets plus generic

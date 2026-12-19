@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { StatusBadge } from "@/components/StatusBadge";
-
-const GITHUB_URL = "https://github.com/develoFavour/relay";
+import { GITHUB_URL, SiteFooter, SiteHeader } from "@/components/site-chrome";
 
 const FEATURES = [
   {
@@ -111,35 +110,7 @@ const PREVIEW_EVENTS = [
 export default function LandingPage() {
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-20 border-b border-cloud bg-snow/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between px-6 py-4">
-          <Link
-            href="/"
-            className="flex items-center gap-2.5 text-[18px] font-semibold tracking-tight text-obsidian"
-          >
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-[12px] bg-obsidian text-xs font-bold text-snow">
-              R
-            </span>
-            <span>Relay</span>
-          </Link>
-
-          <nav className="hidden items-center gap-8 text-[14px] font-normal text-graphite sm:flex">
-            <Link href="/dashboard" className="transition-colors hover:text-obsidian">
-              Dashboard
-            </Link>
-            <a href={GITHUB_URL} className="transition-colors hover:text-obsidian">
-              GitHub
-            </a>
-          </nav>
-
-          <Link
-            href="/dashboard"
-            className="btn-obsidian inline-flex items-center gap-2 !rounded-full px-4 py-2 text-[14px] font-normal"
-          >
-            Open dashboard
-          </Link>
-        </div>
-      </header>
+      <SiteHeader />
 
       <main className="mx-auto max-w-[1200px] px-6 py-12 sm:py-16">
       {/* Hero */}
@@ -166,12 +137,12 @@ export default function LandingPage() {
           <Link href="/dashboard" className="btn-obsidian px-6 py-3 text-[14px]">
             Open the dashboard →
           </Link>
-          <a
-            href={GITHUB_URL}
+          <Link
+            href="/docs"
             className="rounded-[14px] border border-cloud bg-snow px-6 py-3 text-[14px] text-graphite transition-colors hover:border-mist"
           >
-            View source
-          </a>
+            Read the docs
+          </Link>
         </div>
 
         <div className="mt-6 flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-fog">
@@ -380,26 +351,7 @@ cd web && npm install && npm run dev`}</code>
       </section>
 
       {/* Footer */}
-      <footer className="mt-20 flex flex-wrap items-center justify-between gap-4 border-t border-cloud pt-8 pb-4 text-[13px] text-fog">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-6 w-6 items-center justify-center rounded-[8px] bg-obsidian text-[11px] font-bold text-snow">
-            R
-          </span>
-          <span>Relay · durable execution for Go</span>
-        </div>
-        <nav className="flex flex-wrap items-center gap-6">
-          <Link href="/dashboard" className="transition-colors hover:text-obsidian">
-            Dashboard
-          </Link>
-          <a href={GITHUB_URL} className="transition-colors hover:text-obsidian">
-            GitHub
-          </a>
-          <a href={`${GITHUB_URL}/tree/main/docs/adr`} className="transition-colors hover:text-obsidian">
-            ADRs
-          </a>
-          <span>MIT</span>
-        </nav>
-      </footer>
+      <SiteFooter />
       </main>
     </div>
   );

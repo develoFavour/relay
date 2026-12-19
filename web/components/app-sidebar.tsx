@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   CircleDot,
   Clock,
@@ -107,6 +108,14 @@ export function AppSidebar({ userEmail }: { userEmail?: string }) {
           </div>
         )}
         <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild tooltip="Developer docs">
+              <Link href="/docs">
+                <BookOpen />
+                <span>Docs</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton asChild tooltip="GitHub">
               <a href={GITHUB_URL} target="_blank" rel="noreferrer">
