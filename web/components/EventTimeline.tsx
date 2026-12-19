@@ -1,3 +1,4 @@
+import { eventSubject } from "@/lib/events";
 import { formatTime } from "@/lib/format";
 import type { ExecutionEvent } from "@/lib/types";
 
@@ -28,6 +29,7 @@ export function EventTimeline({
       {events.map((event) => {
         const dimmed = upToSeq !== undefined && event.seq > upToSeq;
         const isEmber = EMBER_EVENTS.has(event.type);
+        const subject = eventSubject(event);
         return (
           <li
             key={event.seq}
@@ -38,10 +40,20 @@ export function EventTimeline({
             <details>
               <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 text-[14px]">
                 <span className="w-6 text-right font-mono text-[12px] text-fog">{event.seq}</span>
-                <span className={`font-semibold ${isEmber ? "text-ember" : "text-obsidian"}`}>
+                <span className={`shrink-0 font-semibold ${isEmber ? "text-ember" : "text-obsidian"}`}>
                   {event.type}
                 </span>
-                <span className="ml-auto text-[12px] text-fog">{formatTime(event.createdAt)}</span>
+                {subject && (
+                  <span
+                    title={subject}
+                    className="min-w-0 flex-1 truncate font-mono text-[12px] text-steel"
+                  >
+                    {subject}
+                  </span>
+                )}
+                <span className="ml-auto shrink-0 text-[12px] text-fog">
+                  {formatTime(event.createdAt)}
+                </span>
                 {onSelect && (
                   <button
                     type="button"
