@@ -3,9 +3,9 @@ import type { Metadata } from "next";
 import { GITHUB_URL, SiteFooter, SiteHeader } from "@/components/site-chrome";
 
 export const metadata: Metadata = {
-  title: "Developer docs — Relay",
+  title: "Relay documentation",
   description:
-    "How to self-host Relay, write Go workflows, call the REST API, and configure the durable execution engine.",
+    "Self-hosting, Go workflow SDK, REST API reference, configuration, and current limitations for the Relay durable execution engine.",
 };
 
 const TOC = [
@@ -15,29 +15,48 @@ const TOC = [
   { href: "#api", label: "REST API" },
   { href: "#configuration", label: "Configuration" },
   { href: "#cli", label: "CLI" },
-  { href: "#boundaries", label: "Boundaries" },
+  { href: "#boundaries", label: "Limitations" },
 ];
 
 const ADOPTION_STEPS = [
   {
     n: "01",
-    title: "Write workflows in Go",
-    body: "Use the SDK for activities, durable sleeps, signals and sagas. Keep workflow code deterministic.",
+    title: "Define workflows and activities",
+    body: "Write orchestration code with sdk.Context for activities, durable sleeps, signals, and compensation.",
   },
   {
     n: "02",
-    title: "Register them in relayd",
-    body: "Add a Register(registry) call in cmd/relayd/main.go. Workflows compile into the same binary as the API and workers.",
+    title: "Register workflows",
+    body: "Call Register(registry) for each workflow package in cmd/relayd/main.go. Workflows are compiled into relayd.",
   },
   {
     n: "03",
-    title: "Run it next to Postgres",
-    body: "Start relayd with environment variables. Migrations run at boot; no broker or extra service is required.",
+    title: "Deploy with PostgreSQL",
+    body: "Set the required environment variables and start relayd. Database migrations run automatically at startup.",
   },
   {
     n: "04",
-    title: "Trigger and operate",
-    body: "Your backend starts runs over HTTP with the bearer token or CLI. The dashboard handles inspection, signals and cancellation.",
+    title: "Start and manage executions",
+    body: "Trigger runs from a backend service over HTTP with a bearer token, or from the CLI. Inspect, signal, and cancel runs through the dashboard.",
+  },
+];
+
+const PRODUCTION_CONFIG = [
+  {
+    name: "DATABASE_URL",
+    why: "PostgreSQL connection string. The default targets the local Docker database; production must point to the deployed database.",
+  },
+  {
+    name: "RELAY_API_TOKEN",
+    why: "Long random secret sent by backend services and the CLI as a bearer token. An empty value disables bearer authentication.",
+  },
+  {
+    name: "CORS_ORIGINS",
+    why: "Public dashboard origin(s), for example https://relay-five-henna.vercel.app. Required for cookie-authenticated browser mutations.",
+  },
+  {
+    name: "ADMIN_EMAIL / ADMIN_PASSWORD",
+    why: "Initial dashboard account seeded at startup. The password is stored as an argon2id hash, and an existing password is not overwritten.",
   },
 ];
 
@@ -99,22 +118,22 @@ export default function DocsPage() {
         <section>
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
-              Developer docs
+              Documentation
             </span>
             <span className="rounded-[12px] border border-cloud bg-snow px-2.5 py-1 text-[12px] leading-none text-steel">
               Self-hosted · Go · PostgreSQL
             </span>
           </div>
           <h1 className="mt-6 max-w-[820px] text-[40px] font-semibold leading-[1.08] tracking-[-0.02em] text-obsidian sm:text-[56px]">
-            Plug Relay into your system.
+            Run Relay in your infrastructure.
           </h1>
           <p className="mt-5 max-w-[720px] text-[15px] leading-[1.6] text-steel sm:text-[18px]">
-            Relay is self-hosted by design. Write workflows in Go, compile them into{" "}
+            Relay is a self-hosted durable execution engine. Define workflows in Go, compile them
+            into{" "}
             <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[13px] text-graphite">
               relayd
             </code>
-            , run it next to Postgres, then trigger runs over HTTP or the CLI. There is no cloud
-            project to create and no remote worker to connect.
+            , run the binary alongside PostgreSQL, and trigger executions over HTTP or the CLI.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <a href="#quickstart" className="btn-obsidian px-5 py-2.5 text-[14px]">
@@ -162,8 +181,8 @@ export default function DocsPage() {
             <DocSection
               id="overview"
               eyebrow="01 / Overview"
-              title="How an engineer adopts Relay today"
-              lede="One Go binary serves the HTTP API and runs the worker pool. Postgres stores executions, events and tasks."
+              title="Architecture and integration"
+              lede="Relay runs as a single Go binary (relayd) that serves the HTTP API and runs the worker pool. PostgreSQL stores executions, events, and tasks."
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 {ADOPTION_STEPS.map((step) => (
@@ -177,34 +196,34 @@ export default function DocsPage() {
 
               <div className="grid gap-4 md:grid-cols-2">
                 <ResponsibilityCard
-                  title="Relay owns"
+                  title="Relay responsibilities"
                   items={[
-                    "The append-only event log and deterministic replay",
-                    "The task queue, leases, heartbeats, retries and reaper",
-                    "Durable timers and signals",
+                    "Append-only event log and deterministic replay",
+                    "Task queue, leases, heartbeats, retries, and the reaper",
+                    "Durable timers and signal delivery",
                     "Cancellation and saga compensation",
-                    "The dashboard, SSE streams and Prometheus metrics",
+                    "Dashboard, SSE streams, and Prometheus metrics",
                   ]}
                 />
                 <ResponsibilityCard
-                  title="Your application owns"
+                  title="Application responsibilities"
                   items={[
                     "Workflow and activity code compiled into relayd",
-                    "Business rules, workflow versions and input validation",
-                    "Honoring activity idempotency keys in external services",
-                    "Deployment config and secrets",
-                    "Starting runs and sending signals from your backend",
+                    "Business rules, workflow versions, and input validation",
+                    "Idempotency handling in external services using activity keys",
+                    "Deployment configuration and secrets",
+                    "Starting executions and sending signals from backend services",
                   ]}
                 />
               </div>
 
               <div className="rounded-[24px] border border-cloud bg-snow p-5">
                 <p className="text-[13px] leading-[1.6] text-steel">
-                  <span className="font-semibold text-obsidian">Not a hosted platform:</span> there is
-                  no projects or environments page, no API-key management UI, and no remote worker
-                  protocol yet. Those limits are spelled out in{" "}
+                  <span className="font-semibold text-obsidian">Deployment scope:</span> Relay is
+                  self-hosted. Project and environment management, per-account API keys, and remote
+                  worker registration are not part of this release. See{" "}
                   <a href="#boundaries" className="font-medium text-graphite underline decoration-mist underline-offset-2 hover:text-obsidian">
-                    Boundaries
+                    Limitations
                   </a>
                   .
                 </p>
@@ -215,11 +234,11 @@ export default function DocsPage() {
             <DocSection
               id="quickstart"
               eyebrow="02 / Quickstart"
-              title="Run it locally in a minute"
-              lede="Relay needs Go 1.27+ and Docker for the local Postgres. relayd does not load .env automatically; export variables in your shell or platform."
+              title="Local quickstart"
+              lede="Requirements: Go 1.27+ and Docker. relayd reads configuration from the process environment and does not load .env files automatically."
             >
               <CodeBlock
-                label="terminal — start the engine"
+                label="Start relayd"
                 code={`docker compose up -d db
 export RELAY_API_TOKEN=dev-api-token
 export ADMIN_EMAIL=admin@relay.local
@@ -227,18 +246,18 @@ export ADMIN_PASSWORD=dev-admin-password
 go run ./cmd/relayd`}
               />
               <CodeBlock
-                label="terminal — start a run"
+                label="Start an execution"
                 code={`curl -s -X POST http://localhost:8080/api/v1/executions \\
   -H 'Authorization: Bearer dev-api-token' \\
   -H 'Content-Type: application/json' \\
   -d '{"workflow":"hello","version":1,"input":{"name":"favour"}}'`}
               />
               <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5 text-[13px] leading-[1.6] text-steel">
-                The dashboard is a separate Next.js app that calls the API server-side from{" "}
+                The dashboard is a separate Next.js application. It reads the API location from{" "}
                 <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">
                   API_URL
                 </code>{" "}
-                (default{" "}
+                on the server (default{" "}
                 <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">
                   http://localhost:8080
                 </code>
@@ -248,7 +267,7 @@ go run ./cmd/relayd`}
                 </code>{" "}
                 or open the{" "}
                 <Link href="/dashboard" className="font-medium text-graphite underline decoration-mist underline-offset-2 hover:text-obsidian">
-                  live dashboard
+                  dashboard
                 </Link>
                 .
               </div>
@@ -258,11 +277,11 @@ go run ./cmd/relayd`}
             <DocSection
               id="sdk"
               eyebrow="03 / Workflows & SDK"
-              title="Deterministic orchestration, ordinary Go activities"
-              lede="A workflow gets time, randomness, UUIDs, activities, sleeps and signals only through sdk.Context. That is what makes replay safe."
+              title="Workflows and the Go SDK"
+              lede="Workflow code must be deterministic. Time, randomness, UUIDs, activities, timers, and signals are accessed through sdk.Context so replay produces the same decisions from recorded history."
             >
               <CodeBlock
-                label="workflow — Go SDK"
+                label="Workflow"
                 code={`func Booking(ctx *sdk.Context, input json.RawMessage) (any, error) {
 	req, err := sdk.Decode[Request](input)
 	if err != nil {
@@ -289,7 +308,7 @@ go run ./cmd/relayd`}
 }`}
               />
               <CodeBlock
-                label="activity — side effect"
+                label="Activity"
                 code={`func ReserveFlight(_ context.Context, in sdk.ActivityInput) (any, error) {
 	var req Request
 	if err := json.Unmarshal(in.Payload, &req); err != nil {
@@ -301,18 +320,20 @@ go run ./cmd/relayd`}
               />
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
-                  <h3 className="text-[15px] font-semibold text-obsidian">What the SDK gives you</h3>
+                  <h3 className="text-[15px] font-semibold text-obsidian">SDK primitives</h3>
                   <ul className="mt-3 space-y-2 text-[13px] leading-[1.6] text-steel">
-                    <li><code className="font-mono text-[12px] text-graphite">ctx.Activity</code> — run a keyed side effect and record its result.</li>
-                    <li><code className="font-mono text-[12px] text-graphite">ctx.Sleep</code> — durable timer; no process is held open.</li>
-                    <li><code className="font-mono text-[12px] text-graphite">ctx.WaitForSignal</code> — wait for an external message.</li>
-                    <li><code className="font-mono text-[12px] text-graphite">sdk.NewSaga</code> — register reverse-order rollback actions.</li>
+                    <li><code className="font-mono text-[12px] text-graphite">ctx.Activity</code> — executes a keyed side effect and records its result.</li>
+                    <li><code className="font-mono text-[12px] text-graphite">ctx.Sleep</code> — creates a durable timer without holding a process open.</li>
+                    <li><code className="font-mono text-[12px] text-graphite">ctx.WaitForSignal</code> — waits for an external signal payload.</li>
+                    <li><code className="font-mono text-[12px] text-graphite">sdk.NewSaga</code> — registers rollback actions to run in reverse order on failure or cancellation.</li>
                   </ul>
                 </div>
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
-                  <h3 className="text-[15px] font-semibold text-obsidian">Register in relayd</h3>
+                  <h3 className="text-[15px] font-semibold text-obsidian">Workflow registration</h3>
                   <p className="mt-3 text-[13px] leading-[1.6] text-steel">
-                    Registration currently lives inside the same Go module, in{" "}
+                    Workflow packages expose a Register function that adds workflow and activity
+                    definitions to the engine registry. Registration currently lives inside this Go
+                    module, in{" "}
                     <code className="rounded-[6px] bg-paper px-1 py-0.5 font-mono text-[12px] text-graphite">
                       cmd/relayd/main.go
                     </code>
@@ -327,12 +348,13 @@ if err := travel.Register(registry); err != nil {
                 </div>
               </div>
               <p className="text-[13px] leading-[1.6] text-steel">
-                Keep workflows deterministic: do not call <code className="font-mono text-[12px] text-graphite">time.Now</code>,{" "}
-                <code className="font-mono text-[12px] text-graphite">rand</code> or external I/O directly inside a workflow. Use{" "}
+                <span className="font-medium text-graphite">Determinism:</span> do not call{" "}
+                <code className="font-mono text-[12px] text-graphite">time.Now</code>,{" "}
+                <code className="font-mono text-[12px] text-graphite">rand</code>, or external I/O directly from workflow code. Use{" "}
                 <code className="font-mono text-[12px] text-graphite">ctx.Now()</code>,{" "}
                 <code className="font-mono text-[12px] text-graphite">ctx.Rand()</code>,{" "}
-                <code className="font-mono text-[12px] text-graphite">ctx.UUID()</code> and activities instead. Version workflows
-                before changing in-flight behaviour.
+                <code className="font-mono text-[12px] text-graphite">ctx.UUID()</code>, and activities instead. Version workflows
+                before changing the behavior of in-flight executions.
               </p>
             </DocSection>
 
@@ -340,11 +362,11 @@ if err := travel.Register(registry); err != nil {
             <DocSection
               id="api"
               eyebrow="04 / REST API"
-              title="Trigger, inspect and control runs over HTTP"
-              lede="Responses use a consistent envelope: {data: ...} on success and {error: {code, message}} on failure. Every response carries X-Request-Id."
+              title="REST API"
+              lede="Endpoints use JSON envelopes: {data: ...} for successful responses and {error: {code, message}} for errors. Every response includes X-Request-Id."
             >
               <CodeBlock
-                label="terminal — start, inspect and signal"
+                label="Start, inspect, signal, and cancel"
                 code={`# Start a run (201 created; replays with the same Idempotency-Key return 200)
 curl -s -X POST http://localhost:8080/api/v1/executions \\
   -H 'Authorization: Bearer dev-api-token' \\
@@ -407,19 +429,19 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
 
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
-                  <h3 className="text-[15px] font-semibold text-obsidian">Bearer token — machine clients</h3>
+                  <h3 className="text-[15px] font-semibold text-obsidian">Bearer token (machine clients)</h3>
                   <p className="mt-2 text-[13px] leading-[1.6] text-steel">
-                    Send <code className="font-mono text-[12px] text-graphite">Authorization: Bearer $RELAY_API_TOKEN</code>. This is the
-                    operator scope: it can see and control every execution and starts unowned runs. Keep it
-                    server-side or in CLI environments, never in a browser.
+                    Send <code className="font-mono text-[12px] text-graphite">Authorization: Bearer $RELAY_API_TOKEN</code>. Bearer
+                    requests use the operator scope: they can read and control all executions and start
+                    unowned executions. Use this credential only from backend services and CLI environments.
                   </p>
                 </div>
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
-                  <h3 className="text-[15px] font-semibold text-obsidian">Dashboard session — account scoped</h3>
+                  <h3 className="text-[15px] font-semibold text-obsidian">Dashboard session (account-scoped)</h3>
                   <p className="mt-2 text-[13px] leading-[1.6] text-steel">
-                    The browser holds an HttpOnly <code className="font-mono text-[12px] text-graphite">relay_session</code> cookie and
-                    calls the API through the dashboard&apos;s BFF proxy. A session only lists, starts and controls
-                    executions it owns; other accounts&apos; IDs return 404.
+                    The dashboard stores a relay_session HttpOnly cookie and calls the API through the
+                    Next.js BFF proxy. Session principals can list, start, and control only executions
+                    owned by their account. Requests for other accounts&apos; executions return 404.
                   </p>
                 </div>
               </div>
@@ -449,16 +471,35 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
               id="configuration"
               eyebrow="05 / Configuration"
               title="Environment variables"
-              lede="All variables have defaults. Production deployments should explicitly set DATABASE_URL, RELAY_API_TOKEN and CORS_ORIGINS, plus ADMIN_EMAIL and ADMIN_PASSWORD for the first account."
+              lede="relayd reads configuration from the process environment. All variables have defaults for local development; production deployments should override the local defaults explicitly."
             >
+              <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
+                <h3 className="text-[15px] font-semibold text-obsidian">Production configuration requirements</h3>
+                <p className="mt-2 text-[13px] leading-[1.6] text-steel">
+                  The following variables must be set explicitly in production rather than relying on
+                  their local-development defaults:
+                </p>
+                <dl className="mt-4 space-y-3">
+                  {PRODUCTION_CONFIG.map((item) => (
+                    <div
+                      key={item.name}
+                      className="grid gap-1 rounded-[16px] border border-cloud bg-snow px-4 py-3 sm:grid-cols-[210px_minmax(0,1fr)] sm:gap-4"
+                    >
+                      <dt className="font-mono text-[12px] font-medium text-graphite">{item.name}</dt>
+                      <dd className="text-[13px] leading-[1.6] text-steel">{item.why}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
               <EnvTable title="Runtime" rows={RUNTIME_ENV} />
               <EnvTable title="Auth & dashboard" rows={AUTH_ENV} />
               <p className="text-[13px] leading-[1.6] text-steel">
-                Dashboard deployment only needs{" "}
+                The dashboard deployment requires{" "}
                 <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">API_URL</code> (server-side, default{" "}
                 <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">http://localhost:8080</code>). Do not
-                expose a bearer token to the browser. For a private deployment, set{" "}
-                <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">SIGNUP_ENABLED=false</code>.
+                expose a bearer token to the browser. Set{" "}
+                <code className="rounded-[8px] bg-paper px-1.5 py-0.5 font-mono text-[12px] text-graphite">SIGNUP_ENABLED=false</code> to
+                disable self-serve registration.
               </p>
             </DocSection>
 
@@ -466,8 +507,8 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
             <DocSection
               id="cli"
               eyebrow="06 / CLI"
-              title="Operate Relay from a terminal"
-              lede="relay-cli talks to a running API. The base URL defaults to $RELAY_API_URL or http://localhost:8080 and can be overridden with -api URL. Export RELAY_API_TOKEN when the API requires auth."
+              title="Command-line interface"
+              lede="relay-cli communicates with a running API. The base URL defaults to $RELAY_API_URL or http://localhost:8080 and can be overridden with -api URL. Set RELAY_API_TOKEN when the API requires authentication."
             >
               <CodeBlock
                 label="terminal — relay-cli"
@@ -482,29 +523,29 @@ go run ./cmd/relay-cli health`}
               />
             </DocSection>
 
-            {/* Boundaries */}
+            {/* Limitations */}
             <section
               id="boundaries"
               className="scroll-mt-28 rounded-[36px] bg-graphite p-7 sm:p-9"
             >
               <span className="rounded-[12px] bg-ember px-2.5 py-1 text-[12px] font-medium leading-none text-snow">
-                Honest boundaries
+                Limitations
               </span>
               <h2 className="mt-5 text-[28px] font-semibold leading-[1.2] text-snow sm:text-[32px]">
-                What Relay is — and isn&apos;t yet.
+                Current scope and limitations
               </h2>
               <p className="mt-3 max-w-[640px] text-[14px] leading-[1.6] text-mist">
-                Relay is a self-hosted durable execution engine and reference implementation. Knowing the
-                edge of the product is part of using it well.
+                Relay is a self-hosted execution engine and reference implementation. The following
+                capabilities are outside the current scope:
               </p>
               <ul className="mt-7 grid gap-x-8 gap-y-4 md:grid-cols-2">
                 {[
-                  "Self-hosted only: workflows compile into relayd. There is no hosted control plane, remote worker registration, or SDK for other languages.",
-                  "One operator token: RELAY_API_TOKEN is a deployment-wide bearer credential, not per-account API keys. Dashboard accounts are isolated by execution ownership.",
-                  "No projects or environments pages: configuration lives in the process environment or hosting platform, not in the dashboard.",
-                  "Global operational surfaces: /metrics and /api/v1/chaos (when enabled) apply to the whole deployment. Leave chaos off on public instances.",
-                  "Free-tier demo caveat: Render sleeps when idle. State and timers persist in Postgres, but workers and timers only run while the instance is awake.",
-                  "Go SDK boundary: the sdk package is public, but workflow registration currently uses internal/engine inside this module.",
+                  "Self-hosted only. Workflows compile into relayd. There is no hosted control plane, remote worker registration, or SDK for languages other than Go.",
+                  "Single operator token. RELAY_API_TOKEN is a deployment-wide bearer credential rather than per-account API keys. Dashboard sessions are isolated by execution ownership.",
+                  "No project or environment management UI. Configuration is supplied through the process environment or hosting platform.",
+                  "Deployment-wide operational surfaces. /metrics and /api/v1/chaos (when enabled) apply to the entire deployment. Keep chaos disabled on public instances.",
+                  "Free-tier demo sleeping. On a sleeping instance, state and timers persist in PostgreSQL, but workers and timers resume only after the instance wakes.",
+                  "Go module boundary. The sdk package is public, while workflow registration currently uses internal/engine inside this repository.",
                 ].map((item) => (
                   <li key={item} className="flex gap-3 text-[14px] leading-[1.6] text-mist">
                     <span className="text-ember">→</span>
