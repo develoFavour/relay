@@ -303,9 +303,15 @@ func decodeListCursor(cursor string) (time.Time, uuid.UUID, error) {
 	if err != nil {
 		return time.Time{}, uuid.Nil, err
 	}
+	if ts.IsZero() {
+		return time.Time{}, uuid.Nil, errors.New("cursor timestamp is zero")
+	}
 	id, err := uuid.Parse(idStr)
 	if err != nil {
 		return time.Time{}, uuid.Nil, err
+	}
+	if id == uuid.Nil {
+		return time.Time{}, uuid.Nil, errors.New("cursor id is nil")
 	}
 	return ts, id, nil
 }

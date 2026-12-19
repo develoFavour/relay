@@ -147,7 +147,7 @@ func (s *Store) ListExecutions(ctx context.Context, q store.ListExecutionsQuery)
 	}
 	defer rows.Close()
 
-	var out []domain.Execution
+	out := make([]domain.Execution, 0)
 	for rows.Next() {
 		exec, err := scanExecution(rows)
 		if err != nil {

@@ -2,10 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/develoFavour/relay/internal/auth"
+	"github.com/develoFavour/relay/internal/domain"
+	"github.com/develoFavour/relay/internal/store/memory"
+	"github.com/google/uuid"
 )
 
 func TestNewLogHandlerJSON(t *testing.T) {
@@ -64,5 +74,91 @@ func TestNewLogHandlerTextAndUnknown(t *testing.T) {
 
 	if _, err := newLogHandler(&buf, "xml", slog.LevelInfo); err == nil {
 		t.Fatal("newLogHandler xml succeeded, want error")
+	}
+}
+
+// countingAuthStore records how many purge passes ran so the test can wait
+// for the initial sweep and then for the periodic tick deterministically.
+type countingAuthStore struct {
+	auth.Store
+	purges atomic.Int32
+}
+
+func (s *countingAuthStore) DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error) {
+	s.purges.Add(1)
+	return s.Store.DeleteExpiredSessions(ctx, before)
+}
+
+func TestRunSessionHousekeepingPurgesPeriodically(t *testing.T) {
+	t.Parallel()
+
+	mem := memory.New()
+	now := time.Now().UTC()
+	ctx := context.Background()
+
+	user := domain.User{ID: uuid.New(), Email: "housekeeping@test.local", PasswordHash: "hash", CreatedAt: now}
+	if err := mem.CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	active := domain.Session{
+		ID: uuid.New(), UserID: user.ID, TokenHash: "active-hash", UserAgent: "test",
+		CreatedAt: now, LastSeenAt: now,
+		ExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := mem.CreateSession(ctx, active); err != nil {
+		t.Fatalf("create active session: %v", err)
+	}
+
+	store := &countingAuthStore{Store: mem}
+	svc := auth.New(store, auth.Config{
+		SessionTTL:  time.Hour,
+		AbsoluteTTL: 24 * time.Hour,
+		Now:         func() time.Time { return now },
+	})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSessionHousekeeping(runCtx, svc, log, 5*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("session housekeeping did not stop after cancel")
+		}
+	}()
+
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (purges=%d)", what, store.purges.Load())
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	// Wait for the initial sweep, then insert an expired session. Only the
+	// periodic tick can remove it.
+	waitFor("initial purge", func() bool { return store.purges.Load() >= 1 })
+	expired := domain.Session{
+		ID: uuid.New(), UserID: user.ID, TokenHash: "expired-hash", UserAgent: "test",
+		CreatedAt: now.Add(-2 * time.Hour), LastSeenAt: now.Add(-2 * time.Hour),
+		ExpiresAt: now.Add(-time.Hour), AbsoluteExpiresAt: now.Add(time.Hour),
+	}
+	if err := mem.CreateSession(ctx, expired); err != nil {
+		t.Fatalf("create expired session: %v", err)
+	}
+	waitFor("periodic purge", func() bool {
+		_, err := mem.GetSessionByTokenHash(ctx, "expired-hash")
+		return errors.Is(err, domain.ErrNotFound)
+	})
+	if _, err := mem.GetSessionByTokenHash(ctx, "active-hash"); err != nil {
+		t.Fatalf("active session was purged: %v", err)
 	}
 }

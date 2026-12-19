@@ -103,3 +103,126 @@ func TestAppendDedupRollsBackOnConflict(t *testing.T) {
 		t.Fatalf("history has %d events, want 1", len(events))
 	}
 }
+
+func TestListExecutionsFilterAndCursor(t *testing.T) {
+	t.Parallel()
+
+	st := New()
+	ctx := context.Background()
+	base := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+
+	tieLow := uuid.MustParse("00000000-0000-0000-0000-00000000000a")
+	tieHigh := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
+	rows := []struct {
+		id     uuid.UUID
+		at     time.Time
+		status domain.ExecutionStatus
+	}{
+		{uuid.MustParse("00000000-0000-0000-0000-000000000001"), base.Add(-3 * time.Minute), domain.StatusRunning},
+		{uuid.MustParse("00000000-0000-0000-0000-000000000002"), base.Add(-2 * time.Minute), domain.StatusCompleted},
+		{uuid.MustParse("00000000-0000-0000-0000-000000000003"), base.Add(-time.Minute), domain.StatusFailed},
+		{tieLow, base, domain.StatusCompleted},
+		{tieHigh, base, domain.StatusCompleted},
+	}
+	for _, row := range rows {
+		exec := domain.Execution{
+			ID: row.id, WorkflowName: "wf", WorkflowVersion: 1, Status: row.status,
+			Input: []byte(`{}`), CreatedAt: row.at, UpdatedAt: row.at,
+		}
+		if err := st.CreateExecution(ctx, exec, nil, nil); err != nil {
+			t.Fatalf("create %s: %v", row.id, err)
+		}
+	}
+
+	ids := func(execs []domain.Execution) []uuid.UUID {
+		out := make([]uuid.UUID, len(execs))
+		for i, e := range execs {
+			out[i] = e.ID
+		}
+		return out
+	}
+
+	all, err := st.ListExecutions(ctx, store.ListExecutionsQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	wantAll := []uuid.UUID{tieHigh, tieLow, rows[2].id, rows[1].id, rows[0].id}
+	if got := ids(all); len(got) != len(wantAll) {
+		t.Fatalf("all = %v, want %v", got, wantAll)
+	}
+	for i := range wantAll {
+		if all[i].ID != wantAll[i] {
+			t.Fatalf("all[%d] = %s, want %s", i, all[i].ID, wantAll[i])
+		}
+	}
+
+	page1, err := st.ListExecutions(ctx, store.ListExecutionsQuery{
+		Status: domain.StatusCompleted, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("page 1: %v", err)
+	}
+	if got := ids(page1); len(got) != 2 || got[0] != tieHigh || got[1] != tieLow {
+		t.Fatalf("page 1 = %v, want [%s %s]", got, tieHigh, tieLow)
+	}
+
+	last := page1[len(page1)-1]
+	page2, err := st.ListExecutions(ctx, store.ListExecutionsQuery{
+		Status:          domain.StatusCompleted,
+		Limit:           2,
+		CursorCreatedAt: last.CreatedAt,
+		CursorID:        last.ID,
+	})
+	if err != nil {
+		t.Fatalf("page 2: %v", err)
+	}
+	if got := ids(page2); len(got) != 1 || got[0] != rows[1].id {
+		t.Fatalf("page 2 = %v, want [%s]", got, rows[1].id)
+	}
+
+	empty, err := st.ListExecutions(ctx, store.ListExecutionsQuery{Status: domain.StatusPending, Limit: 10})
+	if err != nil {
+		t.Fatalf("empty filter: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty filter = %#v, want non-nil empty slice", empty)
+	}
+}
+
+func TestExecutionIdempotencyKey(t *testing.T) {
+	t.Parallel()
+
+	st := New()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	exec := domain.Execution{
+		ID: uuid.New(), WorkflowName: "wf", WorkflowVersion: 1, Status: domain.StatusPending,
+		Input: []byte(`{}`), IdempotencyKey: "retry-key", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, exec, nil, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got, err := st.GetExecutionByIdempotencyKey(ctx, "retry-key")
+	if err != nil || got.ID != exec.ID {
+		t.Fatalf("lookup = %+v, %v; want id %s", got, err, exec.ID)
+	}
+
+	dup := exec
+	dup.ID = uuid.New()
+	if err := st.CreateExecution(ctx, dup, nil, nil); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate key error = %v, want ErrDuplicate", err)
+	}
+
+	// Empty keys are not deduplicated.
+	for range 2 {
+		noKey := exec
+		noKey.ID = uuid.New()
+		noKey.IdempotencyKey = ""
+		if err := st.CreateExecution(ctx, noKey, nil, nil); err != nil {
+			t.Fatalf("create without key: %v", err)
+		}
+	}
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing key error = %v, want ErrNotFound", err)
+	}
+}

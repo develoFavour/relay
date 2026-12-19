@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -456,6 +457,16 @@ func TestStartIdempotencyKey(t *testing.T) {
 	if firstBody.Data.ID == "" || firstBody.Data.ID != secondBody.Data.ID {
 		t.Fatalf("idempotent start returned different IDs: %q vs %q", firstBody.Data.ID, secondBody.Data.ID)
 	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/executions",
+		strings.NewReader(`{"workflow":"hello","version":1,"input":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", strings.Repeat("k", 257))
+	tooLong := httptest.NewRecorder()
+	h.ServeHTTP(tooLong, req)
+	if tooLong.Code != http.StatusBadRequest {
+		t.Fatalf("overlong idempotency key = %d, want 400", tooLong.Code)
+	}
 }
 
 func TestListExecutionsFilterAndPagination(t *testing.T) {
@@ -545,7 +556,15 @@ func TestListExecutionsFilterAndPagination(t *testing.T) {
 	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?status=bogus", ""); bad.Code != http.StatusBadRequest {
 		t.Fatalf("bad status filter = %d, want 400", bad.Code)
 	}
+	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?limit=0", ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("zero limit = %d, want 400", bad.Code)
+	}
 	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?cursor=not-base64!", ""); bad.Code != http.StatusBadRequest {
 		t.Fatalf("bad cursor = %d, want 400", bad.Code)
+	}
+	zeroCursor := base64.RawURLEncoding.EncodeToString(
+		[]byte("0001-01-01T00:00:00Z|00000000-0000-0000-0000-000000000000"))
+	if bad := serve(t, h, http.MethodGet, "/api/v1/executions?cursor="+zeroCursor, ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("zero cursor = %d, want 400", bad.Code)
 	}
 }

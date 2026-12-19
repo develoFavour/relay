@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -483,5 +484,254 @@ func TestRequeueExpiredLease(t *testing.T) {
 	again, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w2", time.Minute)
 	if err != nil || again == nil {
 		t.Fatalf("re-claim = %+v, %v; want a task", again, err)
+	}
+}
+
+// createExecutionAt inserts a bare execution with a caller-chosen ID, time
+// and status so list ordering and cursor boundaries are deterministic.
+func createExecutionAt(t *testing.T, st *postgres.Store, id uuid.UUID, createdAt time.Time, status domain.ExecutionStatus, idempotencyKey string) {
+	t.Helper()
+	exec := domain.Execution{
+		ID:              id,
+		WorkflowName:    "wf",
+		WorkflowVersion: 1,
+		Status:          status,
+		Input:           json.RawMessage(`{}`),
+		IdempotencyKey:  idempotencyKey,
+		CreatedAt:       createdAt,
+		UpdatedAt:       createdAt,
+	}
+	payload, err := domain.EncodePayload(domain.ExecutionStarted{
+		Workflow: exec.WorkflowName, Version: exec.WorkflowVersion, Input: exec.Input, StartedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatalf("encode payload: %v", err)
+	}
+	events := []domain.Event{{
+		ExecutionID: id, Type: domain.EventExecutionStarted, Payload: payload, CreatedAt: createdAt,
+	}}
+	if err := st.CreateExecution(context.Background(), exec, events, nil); err != nil {
+		t.Fatalf("create execution %s: %v", id, err)
+	}
+}
+
+func executionIDs(execs []domain.Execution) []uuid.UUID {
+	ids := make([]uuid.UUID, len(execs))
+	for i, e := range execs {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+func TestListExecutionsFilterAndCursor(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	// Timestamps are rounded to microseconds because Postgres timestamptz
+	// stores microsecond precision; two rows share a timestamp to exercise
+	// the UUID tie-breaker.
+	base := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	older := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+	completedOld := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+	failed := uuid.MustParse("00000000-0000-0000-0000-000000000003")
+	tieLow := uuid.MustParse("00000000-0000-0000-0000-00000000000a")
+	tieHigh := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
+
+	createExecutionAt(t, st, older, base.Add(-3*time.Minute), domain.StatusRunning, "")
+	createExecutionAt(t, st, completedOld, base.Add(-2*time.Minute), domain.StatusCompleted, "")
+	createExecutionAt(t, st, failed, base.Add(-time.Minute), domain.StatusFailed, "")
+	createExecutionAt(t, st, tieLow, base, domain.StatusCompleted, "")
+	createExecutionAt(t, st, tieHigh, base, domain.StatusCompleted, "")
+
+	all, err := st.ListExecutions(ctx, store.ListExecutionsQuery{Limit: 10})
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	wantAll := []uuid.UUID{tieHigh, tieLow, failed, completedOld, older}
+	if got := executionIDs(all); !equalIDs(got, wantAll) {
+		t.Fatalf("all order = %v, want %v", got, wantAll)
+	}
+
+	completed, err := st.ListExecutions(ctx, store.ListExecutionsQuery{
+		Status: domain.StatusCompleted, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("list completed page 1: %v", err)
+	}
+	wantPage1 := []uuid.UUID{tieHigh, tieLow}
+	if got := executionIDs(completed); !equalIDs(got, wantPage1) {
+		t.Fatalf("completed page 1 = %v, want %v", got, wantPage1)
+	}
+
+	last := completed[len(completed)-1]
+	page2, err := st.ListExecutions(ctx, store.ListExecutionsQuery{
+		Status:          domain.StatusCompleted,
+		Limit:           2,
+		CursorCreatedAt: last.CreatedAt,
+		CursorID:        last.ID,
+	})
+	if err != nil {
+		t.Fatalf("list completed page 2: %v", err)
+	}
+	wantPage2 := []uuid.UUID{completedOld}
+	if got := executionIDs(page2); !equalIDs(got, wantPage2) {
+		t.Fatalf("completed page 2 = %v, want %v", got, wantPage2)
+	}
+
+	// A status with no matches must return an empty slice, not nil, so the
+	// API encodes {"data":[]} consistently with the memory adapter.
+	empty, err := st.ListExecutions(ctx, store.ListExecutionsQuery{Status: domain.StatusPending, Limit: 10})
+	if err != nil {
+		t.Fatalf("list pending: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty filter result = %#v, want non-nil empty slice", empty)
+	}
+}
+
+func equalIDs(a, b []uuid.UUID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCreateExecutionIdempotencyKey(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const key = "retry-key"
+
+	firstID := uuid.New()
+	createExecutionAt(t, st, firstID, now, domain.StatusPending, key)
+
+	got, err := st.GetExecutionByIdempotencyKey(ctx, key)
+	if err != nil {
+		t.Fatalf("get by idempotency key: %v", err)
+	}
+	if got.ID != firstID || got.IdempotencyKey != key {
+		t.Fatalf("idempotent lookup = %+v, want id %s and key %q", got, firstID, key)
+	}
+
+	// Reusing a key with a different execution ID must be rejected by the
+	// unique partial index, not overwrite the first execution.
+	dup := domain.Execution{
+		ID: uuid.New(), WorkflowName: "wf", WorkflowVersion: 1,
+		Status: domain.StatusPending, Input: json.RawMessage(`{}`),
+		IdempotencyKey: key, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, dup, nil, nil); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate idempotency key error = %v, want ErrDuplicate", err)
+	}
+
+	// Empty keys are not deduplicated: every start without a key is unique.
+	createExecutionAt(t, st, uuid.New(), now, domain.StatusPending, "")
+	createExecutionAt(t, st, uuid.New(), now, domain.StatusPending, "")
+
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing-key"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing idempotency lookup error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCreateExecutionIdempotencyKeyConcurrent(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	const (
+		workers = 8
+		key     = "concurrent-key"
+	)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			exec := domain.Execution{
+				ID: uuid.New(), WorkflowName: "wf", WorkflowVersion: 1,
+				Status: domain.StatusPending, Input: json.RawMessage(`{}`),
+				IdempotencyKey: key, CreatedAt: now, UpdatedAt: now,
+			}
+			payload, err := domain.EncodePayload(domain.ExecutionStarted{
+				Workflow: "wf", Version: 1, Input: exec.Input, StartedAt: now,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			event := domain.Event{
+				ExecutionID: exec.ID, Type: domain.EventExecutionStarted, Payload: payload, CreatedAt: now,
+			}
+			errs <- st.CreateExecution(ctx, exec, []domain.Event{event}, nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	succeeded, duplicated := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, domain.ErrDuplicate):
+			duplicated++
+		default:
+			t.Fatalf("unexpected create error: %v", err)
+		}
+	}
+	if succeeded != 1 || duplicated != workers-1 {
+		t.Fatalf("concurrent creates: %d succeeded, %d duplicate; want 1 and %d", succeeded, duplicated, workers-1)
+	}
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, key); err != nil {
+		t.Fatalf("winning execution lookup: %v", err)
+	}
+}
+
+func TestDeleteExpiredSessions(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	user := domain.User{ID: uuid.New(), Email: "purge@test.local", PasswordHash: "hash", CreatedAt: now}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	makeSession := func(hash string, expiresAt, absoluteExpiresAt time.Time) {
+		t.Helper()
+		err := st.CreateSession(ctx, domain.Session{
+			ID: uuid.New(), UserID: user.ID, TokenHash: hash, UserAgent: "test",
+			CreatedAt: now, LastSeenAt: now, ExpiresAt: expiresAt, AbsoluteExpiresAt: absoluteExpiresAt,
+		})
+		if err != nil {
+			t.Fatalf("create session %s: %v", hash, err)
+		}
+	}
+	makeSession("expired-idle", now.Add(-time.Minute), now.Add(time.Hour))
+	makeSession("expired-absolute", now.Add(time.Hour), now.Add(-time.Minute))
+	makeSession("active", now.Add(time.Hour), now.Add(24*time.Hour))
+
+	n, err := st.DeleteExpiredSessions(ctx, now)
+	if err != nil {
+		t.Fatalf("delete expired sessions: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("deleted %d sessions, want 2", n)
+	}
+	for _, hash := range []string{"expired-idle", "expired-absolute"} {
+		if _, err := st.GetSessionByTokenHash(ctx, hash); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("session %q lookup error = %v, want ErrNotFound", hash, err)
+		}
+	}
+	if _, err := st.GetSessionByTokenHash(ctx, "active"); err != nil {
+		t.Fatalf("active session was removed: %v", err)
 	}
 }
