@@ -86,8 +86,8 @@ local environment.
    | --- | --- |
    | `DATABASE_URL` | Direct Neon TLS connection string |
    | `ADMIN_EMAIL` | Admin sign-in email |
-   | `ADMIN_PASSWORD` | Long random admin password |
-   | `RELAY_API_TOKEN` | Long random token for CLI/scripts |
+   | `ADMIN_PASSWORD` | Admin password generated with `openssl rand -hex 32` |
+   | `RELAY_API_TOKEN` | Bearer token for CLI/scripts generated with `openssl rand -hex 32` |
 
    Optional: `WORKER_COUNT` (default `4`), `LEASE_DURATION` (`30s`),
    `POLL_INTERVAL` (`500ms`), `ACTIVITY_TIMEOUT` (`30s`), `SHUTDOWN_TIMEOUT`
@@ -152,11 +152,14 @@ primary_region = "iad"         # pick a region near Neon
 ```
 
 ```bash
+# Generate each secret separately; never reuse one value for both.
+openssl rand -hex 32
+
 fly secrets set \
   DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require" \
   ADMIN_EMAIL="admin@yourdomain.dev" \
-  ADMIN_PASSWORD="<a long random password>" \
-  RELAY_API_TOKEN="<a long random token>"
+  ADMIN_PASSWORD="<generated secret>" \
+  RELAY_API_TOKEN="<generated secret>"
 fly deploy
 curl -s https://relay-api-yourname.fly.dev/api/v1/health
 ```

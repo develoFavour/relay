@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { ApiTokenGenerator } from "@/components/ApiTokenGenerator";
 import { GITHUB_URL, SiteFooter, SiteHeader } from "@/components/site-chrome";
 
 export const metadata: Metadata = {
@@ -48,7 +49,7 @@ const PRODUCTION_CONFIG = [
   },
   {
     name: "RELAY_API_TOKEN",
-    why: "Long random secret sent by backend services and the CLI as a bearer token. An empty value disables bearer authentication.",
+    why: "Unique deployment secret sent by backend services and the CLI as a bearer token. Generate a value per deployment; an empty value disables bearer authentication.",
   },
   {
     name: "CORS_ORIGINS",
@@ -56,7 +57,7 @@ const PRODUCTION_CONFIG = [
   },
   {
     name: "ADMIN_EMAIL / ADMIN_PASSWORD",
-    why: "Initial dashboard account seeded at startup. The password is stored as an argon2id hash, and an existing password is not overwritten.",
+    why: "Initial dashboard account seeded at startup. Generate a password for the deployment; it is stored as an argon2id hash, and an existing password is not overwritten.",
   },
 ];
 
@@ -490,6 +491,35 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
                     </div>
                   ))}
                 </dl>
+                <div className="mt-5 border-t border-cloud pt-5">
+                  <h4 className="text-[14px] font-semibold text-obsidian">
+                    Generating RELAY_API_TOKEN and ADMIN_PASSWORD
+                  </h4>
+                  <p className="mt-1.5 text-[13px] leading-[1.6] text-steel">
+                    Relay does not issue shared secrets. The deployment operator generates each value
+                    once, stores it in the host&apos;s environment settings, and supplies the same
+                    token to backend services and CI/CLI environments. Never commit a secret or reuse
+                    a value from documentation.
+                  </p>
+                  <div className="mt-3">
+                    <ApiTokenGenerator />
+                  </div>
+                  <div className="mt-4">
+                    <CodeBlock
+                      label="Terminal alternatives"
+                      code={`# macOS, Linux, or Git Bash
+openssl rand -hex 32
+
+# Node.js
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+
+# Windows PowerShell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+($bytes | ForEach-Object { $_.ToString('x2') }) -join ''`}
+                    />
+                  </div>
+                </div>
               </div>
               <EnvTable title="Runtime" rows={RUNTIME_ENV} />
               <EnvTable title="Auth & dashboard" rows={AUTH_ENV} />
