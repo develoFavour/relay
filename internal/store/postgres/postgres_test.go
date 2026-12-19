@@ -358,7 +358,7 @@ func TestStats(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	stats, err := st.Stats(ctx)
+	stats, err := st.Stats(ctx, nil)
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestStats(t *testing.T) {
 	if _, err := st.ClaimTask(ctx, domain.TaskWorkflow, "w1", time.Minute); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	stats, err = st.Stats(ctx)
+	stats, err = st.Stats(ctx, nil)
 	if err != nil {
 		t.Fatalf("stats after claim: %v", err)
 	}
@@ -610,7 +610,7 @@ func TestCreateExecutionIdempotencyKey(t *testing.T) {
 	firstID := uuid.New()
 	createExecutionAt(t, st, firstID, now, domain.StatusPending, key)
 
-	got, err := st.GetExecutionByIdempotencyKey(ctx, key)
+	got, err := st.GetExecutionByIdempotencyKey(ctx, key, uuid.Nil)
 	if err != nil {
 		t.Fatalf("get by idempotency key: %v", err)
 	}
@@ -633,7 +633,7 @@ func TestCreateExecutionIdempotencyKey(t *testing.T) {
 	createExecutionAt(t, st, uuid.New(), now, domain.StatusPending, "")
 	createExecutionAt(t, st, uuid.New(), now, domain.StatusPending, "")
 
-	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing-key"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing-key", uuid.Nil); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing idempotency lookup error = %v, want ErrNotFound", err)
 	}
 }
@@ -691,8 +691,118 @@ func TestCreateExecutionIdempotencyKeyConcurrent(t *testing.T) {
 	if succeeded != 1 || duplicated != workers-1 {
 		t.Fatalf("concurrent creates: %d succeeded, %d duplicate; want 1 and %d", succeeded, duplicated, workers-1)
 	}
-	if _, err := st.GetExecutionByIdempotencyKey(ctx, key); err != nil {
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, key, uuid.Nil); err != nil {
 		t.Fatalf("winning execution lookup: %v", err)
+	}
+}
+
+func TestExecutionOwnershipIsolation(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	ownerA := domain.User{ID: uuid.New(), Email: "a@test.local", PasswordHash: "hash", CreatedAt: now}
+	ownerB := domain.User{ID: uuid.New(), Email: "b@test.local", PasswordHash: "hash", CreatedAt: now}
+	for _, u := range []domain.User{ownerA, ownerB} {
+		if err := st.CreateUser(ctx, u); err != nil {
+			t.Fatalf("create user %s: %v", u.Email, err)
+		}
+	}
+
+	type seeded struct {
+		id   uuid.UUID
+		kind domain.TaskKind
+	}
+	mkExec := func(owner uuid.UUID, kind domain.TaskKind) seeded {
+		t.Helper()
+		exec, events := newExecution(t)
+		exec.OwnerID = owner
+		exec.IdempotencyKey = "shared-key"
+		task := domain.Task{
+			ID: uuid.New(), ExecutionID: exec.ID, Kind: kind,
+			Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+		}
+		if err := st.CreateExecution(ctx, exec, events, []domain.Task{task}); err != nil {
+			t.Fatalf("create owned execution: %v", err)
+		}
+		return seeded{id: exec.ID, kind: kind}
+	}
+	a := mkExec(ownerA.ID, domain.TaskWorkflow)
+	b := mkExec(ownerB.ID, domain.TaskActivity)
+	operator := mkExec(uuid.Nil, domain.TaskWorkflow)
+
+	gotA, err := st.GetExecution(ctx, a.id)
+	if err != nil || gotA.OwnerID != ownerA.ID {
+		t.Fatalf("owner A read = %v, %v; want owner %s", gotA.OwnerID, err, ownerA.ID)
+	}
+	for _, tc := range []struct {
+		owner uuid.UUID
+		want  uuid.UUID
+	}{
+		{ownerA.ID, a.id}, {ownerB.ID, b.id}, {uuid.Nil, operator.id},
+	} {
+		got, err := st.GetExecutionByIdempotencyKey(ctx, "shared-key", tc.owner)
+		if err != nil || got.ID != tc.want {
+			t.Fatalf("lookup owner %s = %v, %v; want %s", tc.owner, got.ID, err, tc.want)
+		}
+	}
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "shared-key", uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("lookup other owner error = %v, want ErrNotFound", err)
+	}
+
+	dup := domain.Execution{
+		ID: uuid.New(), OwnerID: ownerA.ID, WorkflowName: "wf", WorkflowVersion: 1,
+		Status: domain.StatusPending, Input: json.RawMessage(`{}`),
+		IdempotencyKey: "shared-key", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, dup, nil, nil); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate owner key error = %v, want ErrDuplicate", err)
+	}
+
+	list := func(owner *uuid.UUID) []domain.Execution {
+		t.Helper()
+		got, err := st.ListExecutions(ctx, store.ListExecutionsQuery{OwnerID: owner, Limit: 10})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		return got
+	}
+	if page := list(&ownerA.ID); !equalIDs(executionIDs(page), []uuid.UUID{a.id}) {
+		t.Fatalf("owner A list = %v, want [%s]", executionIDs(page), a.id)
+	}
+	if page := list(&ownerB.ID); !equalIDs(executionIDs(page), []uuid.UUID{b.id}) {
+		t.Fatalf("owner B list = %v, want [%s]", executionIDs(page), b.id)
+	}
+	if page := list(nil); len(page) != 3 {
+		t.Fatalf("global list length = %d, want 3", len(page))
+	}
+
+	statsA, err := st.Stats(ctx, &ownerA.ID)
+	if err != nil {
+		t.Fatalf("stats A: %v", err)
+	}
+	if statsA.ExecutionsByStatus[string(domain.StatusPending)] != 1 ||
+		statsA.PendingTasksByKind[string(domain.TaskWorkflow)] != 1 ||
+		len(statsA.PendingTasksByKind) != 1 {
+		t.Fatalf("owner A stats = %+v", statsA)
+	}
+	statsB, err := st.Stats(ctx, &ownerB.ID)
+	if err != nil {
+		t.Fatalf("stats B: %v", err)
+	}
+	if statsB.ExecutionsByStatus[string(domain.StatusPending)] != 1 ||
+		statsB.PendingTasksByKind[string(domain.TaskActivity)] != 1 ||
+		len(statsB.PendingTasksByKind) != 1 {
+		t.Fatalf("owner B stats = %+v", statsB)
+	}
+	statsAll, err := st.Stats(ctx, nil)
+	if err != nil {
+		t.Fatalf("stats all: %v", err)
+	}
+	if statsAll.ExecutionsByStatus[string(domain.StatusPending)] != 3 ||
+		statsAll.PendingTasksByKind[string(domain.TaskWorkflow)] != 2 ||
+		statsAll.PendingTasksByKind[string(domain.TaskActivity)] != 1 {
+		t.Fatalf("global stats = %+v", statsAll)
 	}
 }
 

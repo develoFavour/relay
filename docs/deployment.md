@@ -68,7 +68,7 @@ local environment.
    postgresql://USER:PASSWORD@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require
    ```
 
-3. Keep it for the API's `DATABASE_URL`. Migrations (`000001`–`000004`) are
+3. Keep it for the API's `DATABASE_URL`. Migrations (`000001`–`000005`) are
    embedded in `relayd` and run automatically on boot, tracked in
    `schema_migrations`; there is no separate migration step. Do not run two API
    instances against a fresh database at the same time because migrations take
@@ -114,8 +114,9 @@ local environment.
    On the free tier, the first call after inactivity may take ~50 s. The API
    seeds the admin account from `ADMIN_EMAIL`/`ADMIN_PASSWORD` on boot
    (`EnsureUser` is idempotent and does not overwrite an existing password),
-   applies migration `000004` (execution idempotency key and pagination
-   indexes), and starts the hourly session-purge goroutine.
+   applies migrations including `000004` (execution idempotency key and pagination
+   indexes) and `000005` (per-account `owner_id`, backfilled to the earliest
+   account when one exists), and starts the hourly session-purge goroutine.
 
 ### Alternative: Fly.io (always-on)
 
@@ -246,6 +247,10 @@ provides the same name; otherwise use a reachable host/database network.
   ```
 
   Existing dashboard sessions stop working as soon as the row is deleted.
+  Executions owned by that user have `owner_id` set to `NULL` by the foreign
+  key, so they remain only in the operator bearer-token scope and disappear
+  from dashboard sessions; delete those executions first if you want them
+  removed.
 - **Rotating the API token.** Update `RELAY_API_TOKEN` in Render's environment
   settings (redeploy/restart), then update CI/scripts and the CLI environment.
   The Vercel dashboard does not store the bearer token; it uses the admin
@@ -258,10 +263,16 @@ provides the same name; otherwise use a reachable host/database network.
 - **Self-serve signup is on by default.** `SIGNUP_ENABLED=true` lets anyone
   who can reach the API create an account and session. Set
   `SIGNUP_ENABLED=false` on a private deployment; `/signup` will surface the
-  API's `403` error. There is no email verification or role model: all
-  accounts, including the seeded admin, have full control. Signup is
-  rate-limited per email in memory (5 attempts per 15 minutes, separate from
-  login buckets).
+  API's `403` error. Each account is isolated by execution ownership
+  (`owner_id`, migration `000005`): sessions only list, inspect, start, and
+  control their own executions, and their stats are owner-scoped. The seeded
+  admin is also a normal account; the bearer token is the operator credential
+  that can see every execution and start unowned runs. Legacy executions
+  created before migration `000005` are assigned to the earliest account when
+  one exists (otherwise they remain unowned and visible only to the bearer
+  token). There is no email verification, role model, or execution sharing.
+  Signup is rate-limited per email in memory (5 attempts per 15 minutes,
+  separate from login buckets).
 - **Observability.** `GET /metrics` is public and serves Prometheus text for
   execution outcomes, task claims/durations/retries, lease expiries, and HTTP
   request counts/latencies. Every response carries `X-Request-Id`; set

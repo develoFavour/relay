@@ -70,7 +70,10 @@ func (s ExecutionStatus) CanTransitionTo(next ExecutionStatus) bool {
 // Execution is the projected state of one workflow run.
 // The event history is the source of truth; this row is a cache of it.
 type Execution struct {
-	ID              uuid.UUID
+	ID uuid.UUID
+	// OwnerID is the dashboard user that started this execution. The zero
+	// UUID marks an unowned (operator/API-token) execution.
+	OwnerID         uuid.UUID
 	WorkflowName    string
 	WorkflowVersion int
 	Status          ExecutionStatus

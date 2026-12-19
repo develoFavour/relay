@@ -20,8 +20,10 @@ type Store interface {
 	CreateExecution(ctx context.Context, exec domain.Execution, events []domain.Event, tasks []domain.Task) error
 	// GetExecution loads the projected execution row.
 	GetExecution(ctx context.Context, id uuid.UUID) (domain.Execution, error)
-	// GetExecutionByIdempotencyKey loads an execution by its creation idempotency key.
-	GetExecutionByIdempotencyKey(ctx context.Context, key string) (domain.Execution, error)
+	// GetExecutionByIdempotencyKey loads an execution by its creation
+	// idempotency key within one owner scope. A zero ownerID selects
+	// unowned (operator/API-token) executions; keys are isolated per owner.
+	GetExecutionByIdempotencyKey(ctx context.Context, key string, ownerID uuid.UUID) (domain.Execution, error)
 	// ListExecutions returns executions matching q, newest first.
 	ListExecutions(ctx context.Context, q ListExecutionsQuery) ([]domain.Execution, error)
 	// LoadEvents returns the full history ordered by sequence.
@@ -53,8 +55,10 @@ type Store interface {
 
 	// Ping checks database reachability.
 	Ping(ctx context.Context) error
-	// Stats returns aggregate execution and queue counts.
-	Stats(ctx context.Context) (domain.Stats, error)
+	// Stats returns aggregate execution and queue counts. A nil ownerID
+	// returns global counts; otherwise only that owner's executions and
+	// their tasks are counted.
+	Stats(ctx context.Context, ownerID *uuid.UUID) (domain.Stats, error)
 }
 
 // AppendRequest is one atomic write to an execution's history.
@@ -83,7 +87,10 @@ type ExecutionProjection struct {
 
 // ListExecutionsQuery filters and paginates executions (newest first).
 type ListExecutionsQuery struct {
-	Status          domain.ExecutionStatus
+	Status domain.ExecutionStatus
+	// OwnerID restricts the page to one account's executions when set.
+	// Nil lists every owner (operator/API-token scope).
+	OwnerID         *uuid.UUID
 	Limit           int
 	CursorCreatedAt time.Time
 	CursorID        uuid.UUID

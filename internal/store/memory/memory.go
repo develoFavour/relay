@@ -47,7 +47,7 @@ func (s *Store) CreateExecution(_ context.Context, exec domain.Execution, events
 	}
 	if exec.IdempotencyKey != "" {
 		for _, existing := range s.executions {
-			if existing.IdempotencyKey == exec.IdempotencyKey {
+			if existing.OwnerID == exec.OwnerID && existing.IdempotencyKey == exec.IdempotencyKey {
 				return domain.ErrDuplicate
 			}
 		}
@@ -75,12 +75,12 @@ func (s *Store) GetExecution(_ context.Context, id uuid.UUID) (domain.Execution,
 	return cloneExecution(exec), nil
 }
 
-func (s *Store) GetExecutionByIdempotencyKey(_ context.Context, key string) (domain.Execution, error) {
+func (s *Store) GetExecutionByIdempotencyKey(_ context.Context, key string, ownerID uuid.UUID) (domain.Execution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for _, exec := range s.executions {
-		if exec.IdempotencyKey == key {
+		if exec.IdempotencyKey == key && exec.OwnerID == ownerID {
 			return cloneExecution(exec), nil
 		}
 	}
@@ -98,6 +98,9 @@ func (s *Store) ListExecutions(_ context.Context, q store.ListExecutionsQuery) (
 	hasCursor := !q.CursorCreatedAt.IsZero() && q.CursorID != uuid.Nil
 	out := make([]domain.Execution, 0, len(s.executions))
 	for _, exec := range s.executions {
+		if q.OwnerID != nil && exec.OwnerID != *q.OwnerID {
+			continue
+		}
 		if q.Status != "" && exec.Status != q.Status {
 			continue
 		}
@@ -403,7 +406,7 @@ func (s *Store) DeleteExpiredSessions(_ context.Context, before time.Time) (int6
 	return n, nil
 }
 
-func (s *Store) Stats(_ context.Context) (domain.Stats, error) {
+func (s *Store) Stats(_ context.Context, ownerID *uuid.UUID) (domain.Stats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -412,9 +415,18 @@ func (s *Store) Stats(_ context.Context) (domain.Stats, error) {
 		PendingTasksByKind: make(map[string]int64),
 	}
 	for _, exec := range s.executions {
+		if ownerID != nil && exec.OwnerID != *ownerID {
+			continue
+		}
 		stats.ExecutionsByStatus[string(exec.Status)]++
 	}
 	for _, task := range s.tasks {
+		if ownerID != nil {
+			exec, ok := s.executions[task.ExecutionID]
+			if !ok || exec.OwnerID != *ownerID {
+				continue
+			}
+		}
 		switch task.Status {
 		case domain.TaskPending:
 			stats.PendingTasksByKind[string(task.Kind)]++

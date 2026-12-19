@@ -67,11 +67,15 @@ must not be publicly open. Options considered:
   replicas they must move to Postgres or a shared store; they are a brute-force
   speed bump, not a distributed lockout. Signup is also in-memory limited and
   has no email verification.
-- The seeded admin is a convenience, not a role: self-serve accounts share full
-  control, and there are no roles, ownership boundaries, or per-user audit
-  trail yet. `SIGNUP_ENABLED=false` closes registration without removing
-  existing accounts; `users`/`sessions` are structured to add roles later
-  without a schema rewrite.
+- **Execution ownership:** every execution belongs to the dashboard account
+  that started it (`owner_id` FK to `users`, zero UUID for operator starts);
+  session routes and stats only see that account's executions, and
+  idempotency keys are scoped per owner (ADR 0009). The seeded admin is a
+  convenience, not a role: it sees its own executions, not other accounts'.
+  There are still no roles, sharing, or per-user audit trail.
+  `SIGNUP_ENABLED=false` closes registration without removing existing
+  accounts; `users`/`sessions` are structured to add roles later without a
+  schema rewrite.
 - Public `/metrics` is unauthenticated to keep scraping simple; put it behind
   network policy if workflow names are sensitive.
 - Server components call the Go API directly (with the forwarded cookie);

@@ -10,6 +10,7 @@ import (
 
 	"github.com/develoFavour/relay/internal/auth"
 	"github.com/develoFavour/relay/internal/domain"
+	"github.com/google/uuid"
 )
 
 // SessionCookieName is the cookie carrying a dashboard session token.
@@ -31,6 +32,49 @@ func withPrincipal(ctx context.Context, p principal) context.Context {
 func principalFrom(ctx context.Context) (principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(principal)
 	return p, ok
+}
+
+// userScope returns the session account whose executions a request may
+// touch. Nil means operator scope (bearer token or auth disabled), which
+// spans every owner.
+func userScope(r *http.Request) *uuid.UUID {
+	p, ok := principalFrom(r.Context())
+	if !ok || p.kind != "session" {
+		return nil
+	}
+	id := p.session.UserID
+	return &id
+}
+
+// executionOwner is the owner assigned to executions started by a request.
+// Machine/unauthenticated starts are unowned (zero UUID).
+func executionOwner(r *http.Request) uuid.UUID {
+	if id := userScope(r); id != nil {
+		return *id
+	}
+	return uuid.Nil
+}
+
+// canAccessExecution reports whether the caller may read or control exec.
+// Sessions see only their own executions; operator scopes see all.
+func canAccessExecution(r *http.Request, exec domain.Execution) bool {
+	owner := userScope(r)
+	return owner == nil || exec.OwnerID == *owner
+}
+
+// loadVisibleExecution fetches an execution and hides foreign-owned ones
+// as 404 so callers cannot probe which IDs exist for other accounts.
+func (s *Server) loadVisibleExecution(w http.ResponseWriter, r *http.Request, id uuid.UUID) (domain.Execution, bool) {
+	exec, err := s.store.GetExecution(r.Context(), id)
+	if err != nil {
+		s.writeEngineError(w, err)
+		return domain.Execution{}, false
+	}
+	if !canAccessExecution(r, exec) {
+		writeError(w, http.StatusNotFound, "not_found", domain.ErrNotFound.Error())
+		return domain.Execution{}, false
+	}
+	return exec, true
 }
 
 // requireAuth guards the API surface. Health, metrics and the auth entry

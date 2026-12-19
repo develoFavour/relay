@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/develoFavour/relay/internal/store"
@@ -28,6 +29,12 @@ func (s *Store) inTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 	return nil
 }
 
+// executionColumns is the shared projection for execution reads. The
+// coalesce keeps nullable owner_id scannable as a zero UUID (unowned).
+const executionColumns = `id, workflow_name, workflow_version, status, input, output, error,
+	coalesce(owner_id, '00000000-0000-0000-0000-000000000000'::uuid) as owner_id,
+	idempotency_key, current_seq, created_at, updated_at`
+
 // CreateExecution atomically inserts an execution, its initial events,
 // and its initial tasks.
 func (s *Store) CreateExecution(ctx context.Context, exec domain.Execution, events []domain.Event, tasks []domain.Task) error {
@@ -40,10 +47,14 @@ func (s *Store) CreateExecution(ctx context.Context, exec domain.Execution, even
 		if exec.IdempotencyKey != "" {
 			idempKey = &exec.IdempotencyKey
 		}
+		var ownerID any
+		if exec.OwnerID != uuid.Nil {
+			ownerID = exec.OwnerID
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into executions (id, workflow_name, workflow_version, status, input, idempotency_key, created_at, updated_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			exec.ID, exec.WorkflowName, exec.WorkflowVersion, string(exec.Status),
+			insert into executions (id, owner_id, workflow_name, workflow_version, status, input, idempotency_key, created_at, updated_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			exec.ID, ownerID, exec.WorkflowName, exec.WorkflowVersion, string(exec.Status),
 			[]byte(input), idempKey, exec.CreatedAt, exec.UpdatedAt,
 		); err != nil {
 			if isUniqueViolation(err) {
@@ -67,17 +78,22 @@ func (s *Store) CreateExecution(ctx context.Context, exec domain.Execution, even
 // GetExecution loads one projected execution.
 func (s *Store) GetExecution(ctx context.Context, id uuid.UUID) (domain.Execution, error) {
 	return scanExecution(s.pool.QueryRow(ctx, `
-		select id, workflow_name, workflow_version, status, input, output, error,
-		       idempotency_key, current_seq, created_at, updated_at
+		select `+executionColumns+`
 		from executions where id = $1`, id))
 }
 
-// GetExecutionByIdempotencyKey loads an execution by its creation idempotency key.
-func (s *Store) GetExecutionByIdempotencyKey(ctx context.Context, key string) (domain.Execution, error) {
+// GetExecutionByIdempotencyKey loads an execution by its creation
+// idempotency key within a single owner scope. A zero ownerID matches
+// unowned (operator/API-token) executions.
+func (s *Store) GetExecutionByIdempotencyKey(ctx context.Context, key string, ownerID uuid.UUID) (domain.Execution, error) {
+	var owner any
+	if ownerID != uuid.Nil {
+		owner = ownerID
+	}
 	return scanExecution(s.pool.QueryRow(ctx, `
-		select id, workflow_name, workflow_version, status, input, output, error,
-		       idempotency_key, current_seq, created_at, updated_at
-		from executions where idempotency_key = $1`, key))
+		select `+executionColumns+`
+		from executions
+		where idempotency_key = $1 and owner_id is not distinct from $2`, key, owner))
 }
 
 func scanExecution(row rowScanner) (domain.Execution, error) {
@@ -89,7 +105,8 @@ func scanExecution(row rowScanner) (domain.Execution, error) {
 		idempKey *string
 	)
 	err := row.Scan(&exec.ID, &exec.WorkflowName, &exec.WorkflowVersion, &status,
-		&input, &output, &exec.Error, &idempKey, &exec.CurrentSeq, &exec.CreatedAt, &exec.UpdatedAt)
+		&input, &output, &exec.Error, &exec.OwnerID, &idempKey, &exec.CurrentSeq,
+		&exec.CreatedAt, &exec.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return exec, domain.ErrNotFound
 	}
@@ -116,28 +133,24 @@ func (s *Store) ListExecutions(ctx context.Context, q store.ListExecutionsQuery)
 
 	var (
 		args  []any
-		where string
+		conds []string
 	)
+	if q.OwnerID != nil {
+		args = append(args, *q.OwnerID)
+		conds = append(conds, fmt.Sprintf("owner_id = $%d", len(args)))
+	}
 	if q.Status != "" {
 		args = append(args, string(q.Status))
-		where = fmt.Sprintf("status = $%d", len(args))
+		conds = append(conds, fmt.Sprintf("status = $%d", len(args)))
 	}
 	if !q.CursorCreatedAt.IsZero() && q.CursorID != uuid.Nil {
 		args = append(args, q.CursorCreatedAt, q.CursorID)
-		cond := fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args))
-		if where == "" {
-			where = cond
-		} else {
-			where += " and " + cond
-		}
+		conds = append(conds, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	args = append(args, limit)
-	query := `
-		select id, workflow_name, workflow_version, status, input, output, error,
-		       idempotency_key, current_seq, created_at, updated_at
-		from executions`
-	if where != "" {
-		query += " where " + where
+	query := `select ` + executionColumns + ` from executions`
+	if len(conds) > 0 {
+		query += " where " + strings.Join(conds, " and ")
 	}
 	query += fmt.Sprintf(" order by created_at desc, id desc limit $%d", len(args))
 

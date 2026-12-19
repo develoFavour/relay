@@ -155,7 +155,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.store.Stats(r.Context())
+	stats, err := s.store.Stats(r.Context(), userScope(r))
 	if err != nil {
 		s.writeEngineError(w, err)
 		return
@@ -200,6 +200,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		Version:        req.Version,
 		Input:          req.Input,
 		IdempotencyKey: idempKey,
+		OwnerID:        executionOwner(r),
 	})
 	if err != nil {
 		s.writeEngineError(w, err)
@@ -214,7 +215,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	var storeQuery store.ListExecutionsQuery
+	storeQuery := store.ListExecutionsQuery{OwnerID: userScope(r)}
 
 	if rawStatus := strings.TrimSpace(q.Get("status")); rawStatus != "" && rawStatus != "all" {
 		st := domain.ExecutionStatus(rawStatus)
@@ -321,9 +322,8 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	exec, err := s.store.GetExecution(r.Context(), id)
-	if err != nil {
-		s.writeEngineError(w, err)
+	exec, ok := s.loadVisibleExecution(w, r, id)
+	if !ok {
 		return
 	}
 	writeData(w, http.StatusOK, toExecutionResponse(exec))
@@ -334,8 +334,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.store.GetExecution(r.Context(), id); err != nil {
-		s.writeEngineError(w, err)
+	if _, ok := s.loadVisibleExecution(w, r, id); !ok {
 		return
 	}
 	events, err := s.store.LoadEvents(r.Context(), id)
@@ -360,6 +359,9 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if _, ok := s.loadVisibleExecution(w, r, id); !ok {
+		return
+	}
 
 	var req struct {
 		Reason string `json:"reason"`
@@ -377,9 +379,8 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		s.writeEngineError(w, err)
 		return
 	}
-	exec, err := s.store.GetExecution(r.Context(), id)
-	if err != nil {
-		s.writeEngineError(w, err)
+	exec, ok := s.loadVisibleExecution(w, r, id)
+	if !ok {
 		return
 	}
 	writeData(w, http.StatusOK, toExecutionResponse(exec))
@@ -388,6 +389,9 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
+		return
+	}
+	if _, ok := s.loadVisibleExecution(w, r, id); !ok {
 		return
 	}
 	name := r.PathValue("name")
@@ -441,8 +445,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.store.GetExecution(r.Context(), id); err != nil {
-		s.writeEngineError(w, err)
+	if _, ok := s.loadVisibleExecution(w, r, id); !ok {
 		return
 	}
 	flusher, ok := w.(http.Flusher)

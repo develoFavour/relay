@@ -19,8 +19,8 @@ sagas, cancellation with compensation, the CLI, the live Next.js dashboard, sess
 authentication behind a BFF, property tests, a chaos suite, benchmarks, and the
 architecture doc. The follow-up polish is also in place: self-serve signup, workflow
 discovery with a start-execution drawer, Prometheus metrics with request IDs and JSON
-logs, server-side execution filtering with cursor pagination, idempotent starts, and
-background session/task housekeeping. Week 8's demo video, written walkthrough and
+logs, server-side execution filtering with cursor pagination, idempotent starts,
+per-account execution isolation, and background session/task housekeeping. Week 8's demo video, written walkthrough and
 v0.1.0 tag remain; the live deployment is already up. See [Roadmap](#roadmap).
 
 **Live demo:** dashboard at [relay-five-henna.vercel.app](https://relay-five-henna.vercel.app)
@@ -140,8 +140,8 @@ npm run dev                     # http://localhost:3000
 ```
 
 - `/` — landing page
-- `/dashboard` — control plane: server-filtered execution list with cursor
-  pagination, queue stats, and a Start Execution drawer populated from
+- `/dashboard` — control plane: the signed-in account's executions, server-filtered and cursor
+  paginated with queue stats, plus a Start Execution drawer populated from
   `GET /api/v1/workflows` (curated Travel Booking/Hello presets plus generic
   presets for other registered workflows)
 - `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
@@ -164,6 +164,14 @@ clears the cookie, and `relayd` sweeps expired sessions hourly. Machine clients
 (CLI, scripts) authenticate with `Authorization: Bearer $RELAY_API_TOKEN`
 instead.
 
+Dashboard accounts are isolated per owner: a session only lists, starts, and
+controls executions it owns, and its stats count only its own work. Other
+accounts' execution IDs return `404`, and idempotency keys are scoped per
+owner so reusing a key never returns another account's execution. The bearer
+token is the operator scope: it can see and control all executions and starts
+unowned ones. Legacy rows from before migration `000005` are assigned to the
+earliest account when one exists.
+
 ## API
 
 | Method | Path | Purpose |
@@ -175,8 +183,8 @@ instead.
 | `POST` | `/api/v1/auth/logout` | Revoke the current session |
 | `GET`  | `/api/v1/auth/me` | Current principal (session or token) |
 | `GET`  | `/api/v1/workflows` | Registered workflow names and versions |
-| `POST` | `/api/v1/executions` | Start an execution; optional `Idempotency-Key` header |
-| `GET`  | `/api/v1/executions` | List executions with `status`, `limit`, and cursor pagination |
+| `POST` | `/api/v1/executions` | Start an execution; optional `Idempotency-Key` header (scoped per owner) |
+| `GET`  | `/api/v1/executions` | List executions with `status`, `limit`, and cursor pagination (account-scoped) |
 | `GET`  | `/api/v1/executions/{id}` | Execution status + output |
 | `GET`  | `/api/v1/executions/{id}/events` | Full event history |
 | `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
@@ -191,7 +199,10 @@ instead.
 requires either a session cookie (`relay_session`) or
 `Authorization: Bearer $RELAY_API_TOKEN`. Cookie-authenticated mutations that
 present an `Origin` header outside `CORS_ORIGINS` are rejected with `403`;
-bearer requests are exempt from the cookie origin check.
+bearer requests are exempt from the cookie origin check. Session callers only
+see and control executions owned by their account (foreign IDs return `404`);
+the bearer token is an operator credential with access to every execution and
+starts unowned executions.
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure. When more executions
@@ -314,6 +325,7 @@ explicitly via `make test-chaos`, and `go build ./...`. The dashboard job runs
 - [ADR 0006](docs/adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
 - [ADR 0007](docs/adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
 - [ADR 0008](docs/adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and housekeeping
+- [ADR 0009](docs/adr/0009-execution-ownership.md) — per-account execution ownership and operator scope
 
 ## Roadmap
 
@@ -324,7 +336,7 @@ explicitly via `make test-chaos`, and `go build ./...`. The dashboard job runs
 - [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
 - [x] **Week 6** — cancellation with compensation, replay scrubber, chaos controls, metrics
 - [x] **Week 7** — property tests, chaos suite, benchmarks, production architecture doc
-- [x] **Post-Week 7** — self-serve signup, workflow start UI, Prometheus metrics and structured logs, cursor pagination, idempotent starts, background housekeeping
+- [x] **Post-Week 7** — self-serve signup, workflow start UI, Prometheus metrics and structured logs, cursor pagination, idempotent starts, per-account execution isolation, background housekeeping
 - [ ] **Week 8** — demo video, written walkthrough, v0.1.0 tag (live deployment complete)
 
 ## License

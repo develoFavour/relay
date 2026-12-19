@@ -442,8 +442,13 @@ Authentication is implemented in `internal/auth` and exposed through
   further attempts return `429`. Successful login and signup reset their
   bucket. This is a per-process brute-force speed bump, reset by restart and
   not shared across replicas.
-- All accounts have the same privileges. The seeded admin is a convenience,
-  not a role; there is no RBAC or per-user audit trail yet.
+- Accounts are isolated per execution owner (ADR 0009). The seeded admin is a
+  convenience, not a role; session requests only list, inspect, start, and
+  control executions where `executions.owner_id = session.UserID`, and their
+  stats count only those rows. Foreign-owned execution IDs return `404` so
+  accounts cannot probe for each other's runs. `RELAY_API_TOKEN` is the
+  operator scope: it sees every execution and starts unowned ones. There is
+  still no RBAC, sharing, or per-user audit trail.
 
 ### Sessions
 
@@ -470,6 +475,16 @@ Authentication is implemented in `internal/auth` and exposed through
   - `Authorization: Bearer <RELAY_API_TOKEN>` compared with constant-time
     compare (machine clients/CLI, when the token is configured), or
   - the `relay_session` cookie validated by `auth.Service.Authenticate`.
+- **Execution ownership:** session principals are scoped to their
+  `session.UserID`. Starting an execution stamps `owner_id`; list and stats
+  queries add an owner predicate; get/events/stream/cancel/signal first load
+  the execution and return `404` unless it is owned by the caller. The bearer
+  token is an operator principal with access to all executions. In domains the
+  zero UUID means unowned/operator. Idempotency-key lookups and unique indexes
+  are scoped per owner (`(owner_id, idempotency_key)` plus a separate partial
+  index for unowned rows), so one account reusing another's key gets its own
+  execution, never the other account's row. Migration `000005` backfills
+  existing rows to the earliest account when any user exists (ADR 0009).
 - **Cookie flags:** the Next.js login route sets `HttpOnly`, `SameSite=Lax`,
   `Secure` when `NODE_ENV=production`, `path=/`, and a `maxAge` derived from
   the session's absolute expiry with a 60-second minimum (the API still
@@ -534,6 +549,9 @@ and workflow code is not invoked inline in HTTP handlers.
 version. `GET /api/v1/executions` is server-filtered and cursor-paginated:
 
 - `status` accepts any lifecycle status or `all`/empty for no filter.
+- Session calls are implicitly filtered to the authenticated account's rows;
+  the operator bearer token lists every owner's rows. Cursor pages are built
+  from the same filtered set.
 - `limit` defaults to 50, must be positive, and is clamped to 200.
 - `cursor` is an opaque base64url token containing the last row's
   `(created_at, id)`. The store keyset-filters `(created_at, id) < (cursor
@@ -547,10 +565,13 @@ version. `GET /api/v1/executions` is server-filtered and cursor-paginated:
 
 `POST /api/v1/executions` accepts `Idempotency-Key` (header preferred, JSON
 `idempotencyKey` fallback), trimmed and limited to 256 characters. The key is
-stored on the execution under a partial unique index; a retry or concurrent
-race returns the existing execution with `200` instead of creating a second
-run. Keys are global and not fingerprinted against the request body; reusing a
-key for a different workflow/input returns the original execution (ADR 0008).
+stored on the execution under owner-scoped partial unique indexes; a retry or
+concurrent race by the same owner returns the existing execution with `200`
+instead of creating a second run, while another account (or the unowned
+operator scope) using the same key gets a separate execution. Keys are not
+fingerprinted against the request body; reusing a key for a different
+workflow/input returns the original execution for that owner (ADR 0008,
+ADR 0009).
 
 ### Observability
 
@@ -582,7 +603,8 @@ key for a different workflow/input returns the original execution (ADR 0008).
 
 `GET /api/v1/executions/{id}/stream` writes `text/event-stream`:
 
-1. Verify the execution exists.
+1. Verify the execution exists and is visible to the caller (owner matches for
+   a session; any execution for the operator token).
 2. Loop: read the current projection status, query up to 200 events after the
    last sent sequence (`EventsAfter`), write each as `event: event` with JSON
    data, and flush; if no events are available and the status is terminal,
@@ -603,11 +625,16 @@ safely.
 Migrations are embedded in `internal/store/postgres/migrations` and applied by
 `postgres.Migrate` at `relayd` startup:
 
-- `executions` — projection: UUID PK, workflow name/version, status, input,
-  output, error, optional unique `idempotency_key`, `current_seq` (>= 0),
-  timestamps; indexes on status/created_at plus `(created_at desc, id desc)`
-  and `(status, created_at desc, id desc)` for keyset pagination (added in
-  migration `000004`).
+- `executions` — projection: UUID PK, nullable `owner_id` FK to `users` with
+  `on delete set null` (zero UUID in the domain), workflow name/version,
+  status, input, output, error, optional `idempotency_key`, `current_seq`
+  (>= 0), timestamps; global indexes on status/created_at plus
+  `(created_at desc, id desc)` and `(status, created_at desc, id desc)` for
+  keyset pagination (migration `000004`), and owner-scoped indexes
+  `(owner_id, created_at desc, id desc)`,
+  `(owner_id, status, created_at desc, id desc)`, unique
+  `(owner_id, idempotency_key) WHERE owner_id IS NOT NULL`, and unique
+  unowned idempotency keys (migration `000005`).
 - `events` — append-only history: composite PK `(execution_id, seq)`,
   type, JSONB payload, created_at; FK to executions with cascade delete.
   Immutability is an application invariant (the engine only inserts); it is
@@ -623,7 +650,7 @@ Migrations are embedded in `internal/store/postgres/migrations` and applied by
   timestamps, `expires_at`, `absolute_expires_at`; indexes on user and
   `expires_at`.
 
-Migrations (`000001`–`000004`) are tracked in `schema_migrations` and each
+Migrations (`000001`–`000005`) are tracked in `schema_migrations` and each
 version runs once; there is no database advisory lock around them, which is
 one reason the supported deployment is one API instance. There is currently no
 event/execution retention, archival, or projection-rebuild job; finished task
@@ -665,11 +692,12 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
 - **Unbounded history/execution growth.** Only finished task rows (after 24 h,
   hourly check) and expired sessions (hourly check) are purged. Events and
   executions have no retention or archival policy yet.
-- **Idempotency keys are global and permanent.** Creation keys live on the
+- **Idempotency keys are per-owner and permanent.** Creation keys live on the
   execution row with no TTL or cleanup, and there is no request-body hash: a
-  repeated key returns the original execution even if the caller intended a
-  different input. Clients must allocate one key per logical start. Keys with
-  the same value across different clients collide.
+  repeated key returns the original execution for that owner even if the
+  caller intended a different input. Keys are isolated between accounts and
+  the unowned operator scope; clients must allocate one key per logical start
+  within their own scope.
 - **Polling SSE.** One DB query per connected stream every 250 ms while idle;
   LISTEN/NOTIFY is a possible future optimization behind the same endpoint.
 - **Signal consumption is not an event.** Mailbox semantics are correct for
@@ -690,9 +718,14 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
 - **Activity timeout is per attempt**, and Go activity contexts are cancelled
   at timeout, but external systems may still complete work after a timeout;
   idempotency remains required.
-- **No RBAC/audit log.** The seeded admin and self-serve signup accounts share
-  full control; there are no roles, ownership boundaries, email verification,
-  or per-user audit trail.
+- **No RBAC, sharing, or audit log.** Accounts are isolated by execution
+  ownership, but the seeded admin is not a privileged role and there are no
+  teams, execution sharing, email verification, or per-user audit trail. The
+  bearer token is a high-privilege operator credential that can see every
+  account's executions and should remain server-side/CLI-only. Global
+  operational surfaces (`/metrics`, `/api/v1/chaos` when enabled, workflow
+  definitions) are shared across accounts; leave chaos disabled on public
+  deployments.
 
 ## 14. Evidence and verification
 
@@ -719,8 +752,11 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   with `cd web && npm test && npm run typecheck && npm run build`.
 - **Scale-polish checks:** real-Postgres tests cover filtered keyset pagination
   with timestamp ties, concurrent idempotent starts converging on one execution,
-  and expired-session deletion; `cmd/relayd` tests cover JSON logging and the
-  periodic session-housekeeping loop.
+  owner-scoped list/stats/idempotency isolation, and expired-session deletion;
+  API auth tests cover foreign-account `404`s on every read/mutation/stream
+  route, isolated stats, operator-token visibility, and per-owner idempotency
+  keys; `cmd/relayd` tests cover JSON logging and the periodic
+  session-housekeeping loop.
 - **Manual demo:** local quickstart in [`README.md`](../README.md); live
   dashboard at <https://relay-five-henna.vercel.app>; optional chaos controls
   require `CHAOS_ENABLED=true` on the API (do not enable on a public
@@ -736,3 +772,4 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
 - [ADR 0006](adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
 - [ADR 0007](adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
 - [ADR 0008](adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and background housekeeping
+- [ADR 0009](adr/0009-execution-ownership.md) — per-account execution ownership and operator scope

@@ -87,6 +87,9 @@ type StartRequest struct {
 	Version        int
 	Input          json.RawMessage
 	IdempotencyKey string
+	// OwnerID is the account that owns the execution. The zero UUID is the
+	// operator scope used by bearer-token and unauthenticated callers.
+	OwnerID uuid.UUID
 }
 
 // Start creates an execution and enqueues its first workflow task.
@@ -118,7 +121,7 @@ func (e *Engine) StartIdempotent(ctx context.Context, req StartRequest) (domain.
 	}
 
 	if req.IdempotencyKey != "" {
-		existing, err := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey)
+		existing, err := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey, req.OwnerID)
 		if err == nil {
 			return existing, false, nil
 		}
@@ -138,6 +141,7 @@ func (e *Engine) StartIdempotent(ctx context.Context, req StartRequest) (domain.
 
 	exec := domain.Execution{
 		ID:              execID,
+		OwnerID:         req.OwnerID,
 		WorkflowName:    req.Workflow,
 		WorkflowVersion: req.Version,
 		Status:          domain.StatusPending,
@@ -153,7 +157,7 @@ func (e *Engine) StartIdempotent(ctx context.Context, req StartRequest) (domain.
 
 	if err := e.store.CreateExecution(ctx, exec, events, tasks); err != nil {
 		if errors.Is(err, domain.ErrDuplicate) && req.IdempotencyKey != "" {
-			existing, lookupErr := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey)
+			existing, lookupErr := e.store.GetExecutionByIdempotencyKey(ctx, req.IdempotencyKey, req.OwnerID)
 			if lookupErr == nil {
 				return existing, false, nil
 			}

@@ -202,7 +202,7 @@ func TestExecutionIdempotencyKey(t *testing.T) {
 	if err := st.CreateExecution(ctx, exec, nil, nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	got, err := st.GetExecutionByIdempotencyKey(ctx, "retry-key")
+	got, err := st.GetExecutionByIdempotencyKey(ctx, "retry-key", uuid.Nil)
 	if err != nil || got.ID != exec.ID {
 		t.Fatalf("lookup = %+v, %v; want id %s", got, err, exec.ID)
 	}
@@ -222,7 +222,107 @@ func TestExecutionIdempotencyKey(t *testing.T) {
 			t.Fatalf("create without key: %v", err)
 		}
 	}
-	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "missing", uuid.Nil); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing key error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestExecutionOwnershipIsolation(t *testing.T) {
+	t.Parallel()
+
+	st := New()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	ownerA, ownerB := uuid.New(), uuid.New()
+
+	mkExec := func(owner uuid.UUID, kind domain.TaskKind) string {
+		id := uuid.New()
+		exec := domain.Execution{
+			ID: id, OwnerID: owner, WorkflowName: "wf", WorkflowVersion: 1,
+			Status: domain.StatusPending, Input: []byte(`{}`),
+			IdempotencyKey: "shared-key", CreatedAt: now, UpdatedAt: now,
+		}
+		task := domain.Task{
+			ID: uuid.New(), ExecutionID: id, Kind: kind,
+			Status: domain.TaskPending, MaxAttempts: 5, CreatedAt: now,
+		}
+		if err := st.CreateExecution(ctx, exec, nil, []domain.Task{task}); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+		return id.String()
+	}
+	aID := mkExec(ownerA, domain.TaskWorkflow)
+	bID := mkExec(ownerB, domain.TaskActivity)
+	operatorID := mkExec(uuid.Nil, domain.TaskWorkflow)
+
+	for _, tc := range []struct {
+		owner uuid.UUID
+		want  string
+	}{
+		{ownerA, aID}, {ownerB, bID}, {uuid.Nil, operatorID},
+	} {
+		got, err := st.GetExecutionByIdempotencyKey(ctx, "shared-key", tc.owner)
+		if err != nil || got.ID.String() != tc.want {
+			t.Fatalf("lookup owner %s = %v, %v; want %s", tc.owner, got.ID, err, tc.want)
+		}
+	}
+	if _, err := st.GetExecutionByIdempotencyKey(ctx, "shared-key", uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("lookup other owner error = %v, want ErrNotFound", err)
+	}
+
+	// Reusing the key within the same owner is still rejected.
+	dup := domain.Execution{
+		ID: uuid.New(), OwnerID: ownerA, WorkflowName: "wf", WorkflowVersion: 1,
+		Status: domain.StatusPending, Input: []byte(`{}`),
+		IdempotencyKey: "shared-key", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateExecution(ctx, dup, nil, nil); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate owner key error = %v, want ErrDuplicate", err)
+	}
+
+	list := func(owner *uuid.UUID) []domain.Execution {
+		t.Helper()
+		got, err := st.ListExecutions(ctx, store.ListExecutionsQuery{OwnerID: owner, Limit: 10})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		return got
+	}
+	if got := list(&ownerA); len(got) != 1 || got[0].ID.String() != aID {
+		t.Fatalf("owner A list = %+v, want only %s", got, aID)
+	}
+	if got := list(&ownerB); len(got) != 1 || got[0].ID.String() != bID {
+		t.Fatalf("owner B list = %+v, want only %s", got, bID)
+	}
+	if got := list(nil); len(got) != 3 {
+		t.Fatalf("global list length = %d, want 3", len(got))
+	}
+
+	statsA, err := st.Stats(ctx, &ownerA)
+	if err != nil {
+		t.Fatalf("stats A: %v", err)
+	}
+	if statsA.ExecutionsByStatus[string(domain.StatusPending)] != 1 ||
+		statsA.PendingTasksByKind[string(domain.TaskWorkflow)] != 1 ||
+		len(statsA.PendingTasksByKind) != 1 {
+		t.Fatalf("owner A stats = %+v", statsA)
+	}
+	statsB, err := st.Stats(ctx, &ownerB)
+	if err != nil {
+		t.Fatalf("stats B: %v", err)
+	}
+	if statsB.ExecutionsByStatus[string(domain.StatusPending)] != 1 ||
+		statsB.PendingTasksByKind[string(domain.TaskActivity)] != 1 ||
+		len(statsB.PendingTasksByKind) != 1 {
+		t.Fatalf("owner B stats = %+v", statsB)
+	}
+	statsAll, err := st.Stats(ctx, nil)
+	if err != nil {
+		t.Fatalf("stats all: %v", err)
+	}
+	if statsAll.ExecutionsByStatus[string(domain.StatusPending)] != 3 ||
+		statsAll.PendingTasksByKind[string(domain.TaskWorkflow)] != 2 ||
+		statsAll.PendingTasksByKind[string(domain.TaskActivity)] != 1 {
+		t.Fatalf("global stats = %+v", statsAll)
 	}
 }
