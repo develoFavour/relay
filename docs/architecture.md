@@ -713,8 +713,10 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   observability tests (including request IDs and metrics), dashboard vitest
   tests for presets, graph derivation and list query encoding, and Go CI
   (`.github/workflows/ci.yml`) running `gofmt`, `go vet`, `go test -race ./...`
-  against a Postgres service container, and `go build ./...`. Run the dashboard
-  checks locally with `cd web && npm test && npm run typecheck && npm run build`.
+  against a Postgres service container, an explicit `make test-chaos` step, and
+  `go build ./...`, plus a dashboard job running `npm ci`, `npm run typecheck`,
+  `npm test`, and `npm run build` in `web/`. Run the dashboard checks locally
+  with `cd web && npm test && npm run typecheck && npm run build`.
 - **Scale-polish checks:** real-Postgres tests cover filtered keyset pagination
   with timestamp ties, concurrent idempotent starts converging on one execution,
   and expired-session deletion; `cmd/relayd` tests cover JSON logging and the

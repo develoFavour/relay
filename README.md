@@ -295,8 +295,11 @@ npm run typecheck
 npm run build
 ```
 
-CI runs Go `gofmt`, `go vet`, `go test -race ./...` against a Postgres service
-container, and `go build ./...`.
+CI (`.github/workflows/ci.yml`) runs two jobs on every push/PR. The Go job
+runs `gofmt`, `go vet`, `go test -race ./...` (including the real-Postgres
+integration tests) against a Postgres service container, then the chaos suite
+explicitly via `make test-chaos`, and `go build ./...`. The dashboard job runs
+`npm ci`, `npm run typecheck`, `npm test`, and `npm run build` in `web/`.
 
 > Windows note: `go test -race` needs cgo and a C toolchain. Without one, run plain
 > `go test ./...`; CI (Linux) runs the race detector.
