@@ -20,45 +20,60 @@ must not be publicly open. Options considered:
 
 - **One admin account** is seeded from `ADMIN_EMAIL`/`ADMIN_PASSWORD` on boot
   (`EnsureUser` is idempotent; an existing user's password is not overwritten).
-  Passwords are hashed with **argon2id** in PHC string format; parameters live in
-  the hash, so they can be raised later without a migration.
+  Self-serve signup is also available unless `SIGNUP_ENABLED=false`; signup
+  validates a normalized bare email and an 8–256 character password, returns
+  `201` with the same token payload as login, and rejects duplicate emails
+  with `409`. Passwords are hashed with **argon2id** in PHC string format;
+  parameters live in the hash, so they can be raised later without a
+  migration.
 - **Database sessions**: a random 256-bit token is generated with `crypto/rand`.
   Only its SHA-256 hash is stored (`sessions.token_hash`); the plaintext token
   exists only in the cookie. Logout deletes the row, so revocation is immediate.
 - **Sliding expiry with an absolute cap**: sessions expire after `SESSION_TTL`
   (default 24h) of inactivity and are renewed once past half that window;
-  `SESSION_ABSOLUTE_TTL` (default 30d) can never be extended.
-- **Login rate limiting**: 5 failed attempts per email in a rolling 15-minute
-  window, even with the correct password once limited. In-memory per process
+  `SESSION_ABSOLUTE_TTL` (default 30d) can never be extended. Expired sessions
+  are deleted on access and swept at boot and hourly by `relayd`.
+- **Login and signup rate limiting**: 5 attempts per normalized email in a
+  rolling 15-minute window, in separate `login:` and `signup:` buckets; even a
+  correct password is rejected with `429` once limited. In-memory per process
   (see consequences).
 - **Two principals**: the browser authenticates with the `relay_session`
   cookie; the CLI and scripts use `Authorization: Bearer $RELAY_API_TOKEN`,
-  compared in constant time. `GET /api/v1/health` and
-  `POST /api/v1/auth/login` are public; everything else — including
-  `/api/v1/auth/me` and `/api/v1/auth/logout` — requires a principal.
+  compared in constant time. `GET /api/v1/health`, `POST /api/v1/auth/login`,
+  `POST /api/v1/auth/signup` (when `SIGNUP_ENABLED`), and `GET /metrics` are
+  public; everything else — including `/api/v1/auth/me` and
+  `/api/v1/auth/logout` — requires a principal. Metrics are unauthenticated so
+  a Prometheus scraper needs no credentials.
 - **CSRF**: cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` in production.
   Cookie-authenticated mutating requests that present an `Origin` header
   outside `CORS_ORIGINS` are rejected with 403. Bearer-token requests are not
   subject to the cookie origin check. Same-site GETs cannot mutate state.
 - **BFF proxy**: the dashboard exposes same-origin Next.js route handlers
-  (`/api/relay/[...path]`, `/api/auth/login`, `/api/auth/logout`). The login
-  route exchanges credentials for a session at the Go API and sets the
-  first-party cookie; the proxy forwards it upstream, streams SSE bodies
-  through unchanged, and returns `502` when the API is unreachable. The Go API
-  origin and the bearer token never reach the browser.
+  (`/api/relay/[...path]`, `/api/auth/login`, `/api/auth/signup`,
+  `/api/auth/logout`). The login and signup routes share one session-exchange
+  helper that calls the Go API and sets the first-party cookie; the proxy
+  forwards the cookie, streams SSE bodies through unchanged, and returns `502`
+  when the API is unreachable. The Go API origin and the bearer token never
+  reach the browser.
 - The `(dashboard)` layout validates the session on the server (`GET
-  /api/v1/auth/me`) and redirects to `/signin` on 401; the sign-in page is
-  outside that route group.
+  /api/v1/auth/me`) and redirects to `/signin` on 401; the sign-in and signup
+  pages are outside that route group.
 
 ## Consequences
 
 - No external dependency or redirect; one `docker compose up` + one env file
   runs everything. The API is still usable headless through the bearer token.
-- The rate limiter is per-process and resets on restart. With multiple API
-  replicas it must move to Postgres or a shared store; it is a brute-force
-  speed bump, not a distributed lockout.
-- Single admin means no roles or per-user audit trail yet; `users`/`sessions`
-  are structured to add both without a schema rewrite.
+- The rate limiters are per-process and reset on restart. With multiple API
+  replicas they must move to Postgres or a shared store; they are a brute-force
+  speed bump, not a distributed lockout. Signup is also in-memory limited and
+  has no email verification.
+- The seeded admin is a convenience, not a role: self-serve accounts share full
+  control, and there are no roles, ownership boundaries, or per-user audit
+  trail yet. `SIGNUP_ENABLED=false` closes registration without removing
+  existing accounts; `users`/`sessions` are structured to add roles later
+  without a schema rewrite.
+- Public `/metrics` is unauthenticated to keep scraping simple; put it behind
+  network policy if workflow names are sensitive.
 - Server components call the Go API directly (with the forwarded cookie);
   client islands call the BFF proxy. Both transports share one endpoint
   definition in `web/lib/api-shared.ts`.

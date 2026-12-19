@@ -2,7 +2,7 @@
 
 Deliberate constraints of the current design, recorded during an engineering review.
 Each has a trigger and a planned direction so it stays a decision instead of an
-accident. Verified against current behavior as of Week 7; see
+accident. Verified against the current implementation; see
 [`architecture.md`](architecture.md) for the full production description.
 
 ## 1. Replay matching is sequential
@@ -78,16 +78,18 @@ The task queue is multi-worker safe (`FOR UPDATE SKIP LOCKED`, lease heartbeats,
 optimistic append guards, dedup ledger), but several operational pieces are
 process-local or polling-based:
 
-- Login rate limiting (5 failed attempts per email in a rolling 15-minute
-  window) is an in-memory map; it resets on restart and is not shared across
-  replicas.
+- Login and signup rate limiting (5 attempts per email in a rolling 15-minute
+  window, separate buckets) is an in-memory map; it resets on restart and is
+  not shared across replicas.
 - Chaos settings live in memory in one process and reset on restart.
 - Migrations are tracked in `schema_migrations` but take no advisory lock.
 - SSE tails by querying Postgres every 250ms per open connection instead of using
   `LISTEN/NOTIFY`; idle latency and DB load scale with connections.
-- The reaper purges tasks hourly; finishing a task and its event append are separate
+- The reaper purges finished tasks hourly and `relayd` sweeps expired sessions
+  at boot and hourly; finishing a task and its event append are separate
   transactions by design (the task row is only queue state).
 
 One `relayd` instance is the supported topology. Multiple replicas require a shared
 rate limiter, a migration lock or separate migration job, and clarity about chaos
-scope before scaling out.
+scope before scaling out. Creation idempotency, keyset pagination, and the
+idempotent housekeeping deletes are already database-backed.

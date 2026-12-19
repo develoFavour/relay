@@ -17,8 +17,11 @@ Weeks 1–7 are implemented: event-sourced execution, deterministic replay, a
 Postgres-backed task queue, worker pool, HTTP API, leases and retries, timers, signals,
 sagas, cancellation with compensation, the CLI, the live Next.js dashboard, session
 authentication behind a BFF, property tests, a chaos suite, benchmarks, and the
-architecture doc. Week 8's demo video, written walkthrough and v0.1.0 tag remain; the
-live deployment is already up. See [Roadmap](#roadmap).
+architecture doc. The follow-up polish is also in place: self-serve signup, workflow
+discovery with a start-execution drawer, Prometheus metrics with request IDs and JSON
+logs, server-side execution filtering with cursor pagination, idempotent starts, and
+background session/task housekeeping. Week 8's demo video, written walkthrough and
+v0.1.0 tag remain; the live deployment is already up. See [Roadmap](#roadmap).
 
 **Live demo:** dashboard at [relay-five-henna.vercel.app](https://relay-five-henna.vercel.app)
 (API at `relay-api-fos6.onrender.com`). All three pieces (Vercel, Render, Neon) run on free
@@ -78,6 +81,7 @@ internal/
   config              environment configuration
   domain              entities, event types, state rules (no dependencies)
   engine              replay, commands, registry, task processing
+  metrics             Prometheus registry and metric helpers
   store               persistence port
     postgres          adapter: event store, queue, embedded migrations
     memory            adapter for tests
@@ -119,8 +123,10 @@ curl -s -H 'Authorization: Bearer dev-api-token' localhost:8080/api/v1/execution
 ```
 
 Without `ADMIN_EMAIL`/`ADMIN_PASSWORD` and `RELAY_API_TOKEN`, the API stays
-running, `/api/v1/health` works, and every other route returns `401` (login has
-no seeded account to accept). See [Configuration](#configuration).
+running, `/api/v1/health` and `/metrics` work, and login has no seeded account
+to accept; signup can still create one while `SIGNUP_ENABLED` is true, and
+every other route returns `401` without a session or token. See
+[Configuration](#configuration).
 
 ### Dashboard
 
@@ -134,34 +140,43 @@ npm run dev                     # http://localhost:3000
 ```
 
 - `/` — landing page
-- `/dashboard` — control plane: executions list, status filters, queue stats
+- `/dashboard` — control plane: server-filtered execution list with cursor
+  pagination, queue stats, and a Start Execution drawer populated from
+  `GET /api/v1/workflows` (curated Travel Booking/Hello presets plus generic
+  presets for other registered workflows)
 - `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
   signal/cancel actions, chaos controls
 
 It reads the API server-side from `API_URL`, defaulting to `http://localhost:8080`.
 Server components call the Go API directly and forward the incoming session
 cookie; browser islands, actions and SSE use same-origin BFF route handlers
-(`/api/relay/*`, `/api/auth/login`, `/api/auth/logout`). The browser never needs
-to know the API origin or hold a bearer token.
+(`/api/relay/*`, `/api/auth/login`, `/api/auth/signup`, `/api/auth/logout`). The
+browser never needs to know the API origin or hold a bearer token.
 
 The control plane is gated by a real session: `/signin` posts to
-`/api/auth/login`, which exchanges the seeded admin credentials at the Go API
-for a session token stored in a first-party `HttpOnly`, `SameSite=Lax` cookie
-(`relay_session`, `Secure` in production). Sessions slide on activity and are
+`/api/auth/login`, which exchanges credentials at the Go API for a session token
+stored in a first-party `HttpOnly`, `SameSite=Lax` cookie (`relay_session`,
+`Secure` in production). `/signup` uses the same form and cookie exchange via
+`/api/auth/signup`; self-serve registration is enabled by default and can be
+closed with `SIGNUP_ENABLED=false`. Sessions slide on activity and are
 hard-capped by `SESSION_ABSOLUTE_TTL`; logout revokes the database session and
-clears the cookie. Machine clients (CLI, scripts) authenticate with
-`Authorization: Bearer $RELAY_API_TOKEN` instead.
+clears the cookie, and `relayd` sweeps expired sessions hourly. Machine clients
+(CLI, scripts) authenticate with `Authorization: Bearer $RELAY_API_TOKEN`
+instead.
 
 ## API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET`  | `/metrics` | Prometheus metrics (public, not authenticated) |
 | `GET`  | `/api/v1/health` | Liveness + database reachability |
 | `POST` | `/api/v1/auth/login` | Exchange email/password for a session token |
+| `POST` | `/api/v1/auth/signup` | Create an account and session (`SIGNUP_ENABLED`, default on) |
 | `POST` | `/api/v1/auth/logout` | Revoke the current session |
 | `GET`  | `/api/v1/auth/me` | Current principal (session or token) |
-| `POST` | `/api/v1/executions` | Start an execution |
-| `GET`  | `/api/v1/executions` | List recent executions |
+| `GET`  | `/api/v1/workflows` | Registered workflow names and versions |
+| `POST` | `/api/v1/executions` | Start an execution; optional `Idempotency-Key` header |
+| `GET`  | `/api/v1/executions` | List executions with `status`, `limit`, and cursor pagination |
 | `GET`  | `/api/v1/executions/{id}` | Execution status + output |
 | `GET`  | `/api/v1/executions/{id}/events` | Full event history |
 | `POST` | `/api/v1/executions/{id}/cancel` | Cancel an execution |
@@ -171,14 +186,20 @@ clears the cookie. Machine clients (CLI, scripts) authenticate with
 | `GET`  | `/api/v1/chaos` | Current chaos configuration (when enabled) |
 | `POST` | `/api/v1/chaos` | Inject failures/latency (when enabled) |
 
-All requests except `/api/v1/health` and `/api/v1/auth/login` require either a
-session cookie (`relay_session`) or `Authorization: Bearer $RELAY_API_TOKEN`.
-Cookie-authenticated mutations that present an `Origin` header outside
-`CORS_ORIGINS` are rejected with `403`; bearer requests are exempt from the
-cookie origin check.
+`GET /api/v1/health`, `POST /api/v1/auth/login`, `POST /api/v1/auth/signup`
+(respecting `SIGNUP_ENABLED`), and `GET /metrics` are public. Every other route
+requires either a session cookie (`relay_session`) or
+`Authorization: Bearer $RELAY_API_TOKEN`. Cookie-authenticated mutations that
+present an `Origin` header outside `CORS_ORIGINS` are rejected with `403`;
+bearer requests are exempt from the cookie origin check.
 
 Responses use a consistent envelope: `{"data": ...}` on success and
-`{"error": {"code": "...", "message": "..."}}` on failure.
+`{"error": {"code": "...", "message": "..."}}` on failure. When more executions
+exist, the list endpoint adds `"meta": {"nextCursor": "..."}` and the
+`X-Next-Cursor` response header. Every response carries `X-Request-Id`; an
+incoming ID is reused only when it is 1–128 characters from `[A-Za-z0-9._:-]`.
+Set `LOG_FORMAT=json` on `relayd` to emit one structured JSON object per log
+line with `request_id` on request-scoped logs.
 
 ## CLI
 
@@ -215,18 +236,22 @@ your shell or platform settings.
 | `ACTIVITY_TIMEOUT` | `30s` |
 | `SHUTDOWN_TIMEOUT` | `10s` |
 | `LOG_LEVEL` | `info` |
+| `LOG_FORMAT` | `text` (`json` for structured logs) |
 | `CORS_ORIGINS` | `http://localhost:3000` |
 | `CHAOS_ENABLED` | `false` |
 | `RELAY_API_TOKEN` | _(empty: bearer auth disabled)_ |
 | `ADMIN_EMAIL` | _(empty: no admin seeded)_ |
 | `ADMIN_PASSWORD` | _(empty: no admin seeded)_ |
+| `SIGNUP_ENABLED` | `true` (set `false` to close self-serve signup) |
 | `SESSION_TTL` | `24h` |
 | `SESSION_ABSOLUTE_TTL` | `720h` |
 
-With no admin seeded and no `RELAY_API_TOKEN`, every route except health and
-login is locked (and login has no account to authenticate). `CHAOS_ENABLED`
-exposes destructive test controls behind auth; leave it off on public
-deployments.
+With no admin seeded and no `RELAY_API_TOKEN`, every route except health, login,
+signup (when enabled), and metrics is locked; login has no seeded account to
+authenticate unless someone signs up. `CHAOS_ENABLED` exposes destructive test
+controls behind auth; leave it off on public deployments. With the default
+`SIGNUP_ENABLED=true`, anyone who can reach the API can create an account, so
+set it to `false` for a private deployment.
 
 ## Deployment
 
@@ -262,7 +287,15 @@ suite are described in
 [docs/architecture.md](docs/architecture.md#14-evidence-and-verification), and
 measured benchmark results and caveats are in [docs/benchmarks.md](docs/benchmarks.md).
 
-CI runs `gofmt`, `go vet`, `go test -race ./...` against a Postgres service
+```bash
+# Dashboard unit tests, typecheck and production build:
+cd web
+npm test
+npm run typecheck
+npm run build
+```
+
+CI runs Go `gofmt`, `go vet`, `go test -race ./...` against a Postgres service
 container, and `go build ./...`.
 
 > Windows note: `go test -race` needs cgo and a C toolchain. Without one, run plain
@@ -277,6 +310,7 @@ container, and `go build ./...`.
 - [ADR 0005](docs/adr/0005-timers-as-delayed-tasks.md) — timers are delayed tasks on the queue
 - [ADR 0006](docs/adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
 - [ADR 0007](docs/adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
+- [ADR 0008](docs/adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and housekeeping
 
 ## Roadmap
 
@@ -287,6 +321,7 @@ container, and `go build ./...`.
 - [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
 - [x] **Week 6** — cancellation with compensation, replay scrubber, chaos controls, metrics
 - [x] **Week 7** — property tests, chaos suite, benchmarks, production architecture doc
+- [x] **Post-Week 7** — self-serve signup, workflow start UI, Prometheus metrics and structured logs, cursor pagination, idempotent starts, background housekeeping
 - [ ] **Week 8** — demo video, written walkthrough, v0.1.0 tag (live deployment complete)
 
 ## License

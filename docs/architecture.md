@@ -22,9 +22,9 @@ that call a deterministic SDK; side effects run as activities.
    external side effect exactly-once by itself (ADR 0003).
 4. **State changes are guarded.** Event appends, task enqueueing and projection
    updates happen in one transaction with an optimistic sequence check.
-5. **The API is safe to expose by default.** Only health and login are public.
-   Everything else requires a dashboard session cookie or the configured
-   bearer token.
+5. **The API is safe to expose by default.** Only health, login, signup when
+   enabled, and metrics are public. Everything else requires a dashboard
+   session cookie or the configured bearer token.
 
 ## 2. Deployed topology (live)
 
@@ -51,10 +51,10 @@ The live free-tier deployment has three pieces:
   incoming `relay_session` cookie. A `401` redirects to `/signin`.
 - Browser islands use `web/lib/api.ts`, which calls same-origin Next.js route
   handlers: `/api/relay/[...path]` proxies REST and SSE requests to the Go API
-  with the cookie attached, `/api/auth/login` exchanges credentials and sets
-  the first-party `HttpOnly` cookie, and `/api/auth/logout` revokes the session
-  and clears the cookie. The API origin and bearer token never reach browser
-  JavaScript.
+  with the cookie attached, `/api/auth/login` and `/api/auth/signup` exchange
+  credentials and set the first-party `HttpOnly` cookie, and
+  `/api/auth/logout` revokes the session and clears the cookie. The API origin
+  and bearer token never reach browser JavaScript.
 - **Render** runs the repository [`Dockerfile`](../Dockerfile): a static Go
   binary on distroless. `relayd` runs embedded migrations, the HTTP API, and
   the worker pool in a single long-lived process (ADR 0002).
@@ -88,6 +88,7 @@ internal/
   auth                argon2id passwords, sessions, login limiter
   chaos               in-memory fault injection behind the engine's ChaosGate port
   api                 stdlib HTTP router, auth middleware, CORS, SSE, chaos endpoints
+  metrics             private Prometheus registry and metric helpers
   cli                 CLI commands (testable I/O)
   config              environment parsing
 sdk                   authoring surface: Context, Activity, Sleep, Signal, Saga
@@ -142,10 +143,21 @@ A status may also stay the same. Engine writes enforce these rules; property tes
 
 ### Starting work
 
-`Engine.Start` validates the request, checks the workflow/version is
+`Engine.StartIdempotent` validates the request, checks the workflow/version is
 registered, builds an `ExecutionStarted` event and a `workflow` task, and calls
 `CreateExecution`. The adapter inserts the pending execution row, event and
 task in one transaction. Nothing is executed synchronously in the API request.
+`Engine.Start` is the same path without a creation key.
+
+When `Idempotency-Key` is supplied, the key is stored on the execution under a
+partial unique index. A retry first looks up the existing execution; if two
+requests race, the unique violation returns `ErrDuplicate` and the engine looks
+up the winner, so both callers converge on one execution ID. The API returns
+`201` when a new execution was created and `200` when it returned the existing
+one. The key is global and first-write-wins: reusing it with a different
+workflow or input returns the original execution rather than a conflict (ADR
+0008). This is distinct from the deterministic per-activity keys derived during
+replay.
 
 ### Replaying a workflow task
 
@@ -279,6 +291,12 @@ process.
 - **Retention:** about once an hour the reaper deletes `done`/`failed` task
   rows created more than `TaskRetention` ago (default 24 h). Events and
   executions are not purged by this mechanism.
+- **Session housekeeping:** `relayd` also starts a housekeeping goroutine that
+  sweeps expired sessions at boot and hourly. It calls
+  `auth.Service.PurgeExpired`, deleting rows whose sliding `expires_at` or hard
+  `absolute_expires_at` is already past. The sweep runs alongside the worker
+  pool and stops on the root context; deletion is idempotent, so overlapping
+  sweeps or multiple instances are harmless.
 - **Panic recovery:** each task runs under a `defer recover` in the worker. A
   panic from user workflow/activity code is logged with a stack and becomes a
   normal task error, so one bad execution cannot crash the process; retries and
@@ -406,16 +424,26 @@ Authentication is implemented in `internal/auth` and exposed through
 - One admin account can be seeded idempotently on boot from `ADMIN_EMAIL` and
   `ADMIN_PASSWORD` (`EnsureUser` creates it only if the email does not exist;
   it does not overwrite an existing password). With no admin and no token,
-  the API still requires auth and is therefore locked except for health/login.
+  the API still requires auth for protected routes and is locked except for
+  health, login, metrics, and signup when enabled.
+- Self-serve signup (`POST /api/v1/auth/signup`) is controlled by
+  `SIGNUP_ENABLED` (default `true` for the public demo; `false` returns `403`).
+  Input is limited to a bare email address normalized to lowercase/trimmed
+  (parsed with `net/mail`, host must contain a dot, max 254 chars) and a
+  password of 8–256 characters. Duplicate emails return `409`. Success returns
+  `201` with the same token/session payload as login so the BFF can set the
+  cookie immediately.
 - Passwords are stored only as argon2id PHC strings: default parameters
   encode 64 MiB memory, 3 iterations, 2 threads, 16-byte salt, 32-byte key.
   Verification is constant-time. Unknown emails still perform a dummy hash
   verification to reduce timing differences.
-- Login is rate-limited per normalized email in memory: 5 failed attempts in
-  a rolling 15-minute window; further attempts return `429` even with a valid
-  password; a successful login resets the counter. This is a per-process
-  brute-force speed bump, reset by restart and not shared across replicas.
-- Accounts are a single admin with no roles/per-user audit trail yet.
+- Login and signup are rate-limited in memory per normalized email: 5 attempts
+  in a rolling 15-minute window, with separate `login:` and `signup:` buckets;
+  further attempts return `429`. Successful login and signup reset their
+  bucket. This is a per-process brute-force speed bump, reset by restart and
+  not shared across replicas.
+- All accounts have the same privileges. The seeded admin is a convenience,
+  not a role; there is no RBAC or per-user audit trail yet.
 
 ### Sessions
 
@@ -427,16 +455,18 @@ Authentication is implemented in `internal/auth` and exposed through
   of it remains and the session is still valid, `Authenticate` extends
   `expires_at` to `min(now + SESSION_TTL, absolute_expires_at)`.
   `SESSION_ABSOLUTE_TTL` (default 720 h / 30 d) is a hard cap that sliding
-  renewal cannot exceed. Expired sessions are rejected and deleted on access.
-  A purge method exists for expired rows; no background session purge job is
-  wired into `relayd` today.
+  renewal cannot exceed. Expired sessions are rejected and deleted on access,
+  and `relayd` also purges expired rows at boot and hourly (see Section 6).
 
 ### Transports and authorization
 
-- **Health** (`GET /api/v1/health`) and **login** (`POST /api/v1/auth/login`)
-  are public. Login returns the token in JSON; it does not set a cookie.
+- **Health** (`GET /api/v1/health`), **login** (`POST /api/v1/auth/login`),
+  **signup** (`POST /api/v1/auth/signup`, subject to `SIGNUP_ENABLED`), and
+  **metrics** (`GET /metrics`) are public. Login returns the token in JSON; it
+  does not set a cookie. Metrics are unauthenticated so Prometheus can scrape
+  them.
 - Every other route, including `/api/v1/auth/me`, `/api/v1/auth/logout`, all
-  execution/stats/chaos routes, requires either:
+  execution/workflow/stats/chaos routes, requires either:
   - `Authorization: Bearer <RELAY_API_TOKEN>` compared with constant-time
     compare (machine clients/CLI, when the token is configured), or
   - the `relay_session` cookie validated by `auth.Service.Authenticate`.
@@ -455,10 +485,12 @@ Authentication is implemented in `internal/auth` and exposed through
   does not rely on cross-origin API access because the browser talks to its
   own origin's BFF.
 
-### Dashboard BFF routes
+### Dashboard BFF routes and pages
 
 - `/api/auth/login` forwards credentials to the Go API, receives the token,
   and sets the first-party cookie; errors are returned in the API envelope.
+- `/api/auth/signup` uses the same `exchangeSession` cookie logic against
+  `POST /api/v1/auth/signup`; `/signin` and `/signup` share one form component.
 - `/api/auth/logout` calls the Go API logout endpoint with the cookie
   (best effort) and always clears the cookie in the browser.
 - `/api/relay/[...path]` forwards GET and POST requests to
@@ -470,25 +502,81 @@ Authentication is implemented in `internal/auth` and exposed through
   `web/lib/api-shared.ts`. The `(dashboard)` layout checks for a cookie and
   calls `GET /api/v1/auth/me` before rendering; a missing/expired session
   redirects to `/signin`.
+- `/dashboard` keeps `status` and `cursor` in the URL and asks the API for one
+  page at a time (`limit=25`); changing a status filter drops the cursor.
+  `GET /api/v1/workflows` populates the Start Execution drawer with curated
+  Travel Booking/Hello presets plus generic presets for other registered
+  workflows. JSON input is validated before posting, and a successful start
+  navigates to `/executions/{id}`. Workflow discovery is best-effort so an
+  older API without `/workflows` still renders execution history.
 
 ## 10. HTTP surface and SSE
 
-`internal/api` uses Go's `net/http` method+pattern router with request
-logging and panic recovery middleware. State-changing endpoints are:
+`internal/api` uses Go's `net/http` method+pattern router with request-ID,
+logging, metrics, and panic-recovery middleware. State-changing endpoints are:
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `POST` | `/api/v1/executions` | Validate, start execution (`201`). |
+| `POST` | `/api/v1/auth/signup` | Validate, create account + session (`201`; `403` when disabled). |
+| `POST` | `/api/v1/executions` | Validate, start execution (`201`), or replay an `Idempotency-Key` (`200`). |
 | `POST` | `/api/v1/executions/{id}/cancel` | Append cancel request (`200` with execution). |
 | `POST` | `/api/v1/executions/{id}/signals/{name}` | Append signal (`202`). |
 | `POST` | `/api/v1/chaos` | Replace chaos settings when `CHAOS_ENABLED` (dev/test). |
 
-Read endpoints list/get executions, events, stats, health, auth identity, and
-chaos configuration (when enabled). Responses use `{"data": ...}` on success
-and `{"error": {"code", "message"}}` on failure. Domain errors map to `400`
-invalid, `404` not found, `409` duplicate, and unexpected errors are logged and
-hidden behind `500`. Request bodies are limited to 1 MiB. Activity and
-workflow code is not invoked inline in HTTP handlers.
+Read endpoints list/get executions, workflows, events, stats, health, auth
+identity, and chaos configuration (when enabled). Responses use `{"data": ...}`
+on success and `{"error": {"code", "message"}}` on failure. Domain errors map
+to `400` invalid, `404` not found, `409` duplicate, and unexpected errors are
+logged and hidden behind `500`. Request bodies are limited to 1 MiB. Activity
+and workflow code is not invoked inline in HTTP handlers.
+
+`GET /api/v1/workflows` returns the registry snapshot sorted by name and
+version. `GET /api/v1/executions` is server-filtered and cursor-paginated:
+
+- `status` accepts any lifecycle status or `all`/empty for no filter.
+- `limit` defaults to 50, must be positive, and is clamped to 200.
+- `cursor` is an opaque base64url token containing the last row's
+  `(created_at, id)`. The store keyset-filters `(created_at, id) < (cursor
+  time, cursor id)` in `(created_at desc, id desc)` order, so concurrent
+  inserts or deletes do not shift page boundaries. Zero or malformed cursors
+  are rejected with `400`.
+- When more rows exist the response includes `"meta":{"nextCursor":"..."}` and
+  the `X-Next-Cursor` header; the final page omits both. The dashboard and
+  client helpers read the body metadata, while CORS exposes the header and
+  allows `Idempotency-Key`.
+
+`POST /api/v1/executions` accepts `Idempotency-Key` (header preferred, JSON
+`idempotencyKey` fallback), trimmed and limited to 256 characters. The key is
+stored on the execution under a partial unique index; a retry or concurrent
+race returns the existing execution with `200` instead of creating a second
+run. Keys are global and not fingerprinted against the request body; reusing a
+key for a different workflow/input returns the original execution (ADR 0008).
+
+### Observability
+
+- **Request IDs:** middleware accepts an incoming `X-Request-Id` only when it
+  is 1–128 characters of `[A-Za-z0-9._:-]`; otherwise it generates a UUID. The
+  value is set on the response and attached to the request context for request,
+  panic, and SSE error logs.
+- **Logs:** `LOG_FORMAT=text` (default) or `LOG_FORMAT=json`; invalid values
+  fail config load. JSON emits one object per line for log shippers and includes
+  `request_id` on request-scoped entries.
+- **Prometheus:** `GET /metrics` serves a private registry containing Relay's
+  collectors plus the Go runtime collector (not the global default registry).
+  Series are:
+  - `relay_executions_total{workflow,status}` — terminal outcomes
+    (`completed|failed|cancelled`), incremented once after a successful terminal
+    append.
+  - `relay_tasks_claimed_total{kind}`, `relay_task_duration_seconds{kind}`,
+    `relay_task_retries_total{kind}` — recorded by workers.
+  - `relay_leases_expired_total` — tasks requeued after lease expiry.
+  - `relay_http_requests_total{method,route,status}` and
+    `relay_http_request_duration_seconds{method,route,status}` — normalized
+    method and bounded route labels (unknown paths collapse to `other`) to
+    avoid cardinality blow-up.
+- **CORS:** allowed origins receive `Idempotency-Key` in
+  `Access-Control-Allow-Headers` and `X-Request-Id` / `X-Next-Cursor` in
+  `Access-Control-Expose-Headers`.
 
 ### SSE stream
 
@@ -516,7 +604,10 @@ Migrations are embedded in `internal/store/postgres/migrations` and applied by
 `postgres.Migrate` at `relayd` startup:
 
 - `executions` — projection: UUID PK, workflow name/version, status, input,
-  output, error, `current_seq` (>= 0), timestamps; index on status/created_at.
+  output, error, optional unique `idempotency_key`, `current_seq` (>= 0),
+  timestamps; indexes on status/created_at plus `(created_at desc, id desc)`
+  and `(status, created_at desc, id desc)` for keyset pagination (added in
+  migration `000004`).
 - `events` — append-only history: composite PK `(execution_id, seq)`,
   type, JSONB payload, created_at; FK to executions with cascade delete.
   Immutability is an application invariant (the engine only inserts); it is
@@ -532,11 +623,12 @@ Migrations are embedded in `internal/store/postgres/migrations` and applied by
   timestamps, `expires_at`, `absolute_expires_at`; indexes on user and
   `expires_at`.
 
-Migrations are tracked in `schema_migrations` and each version runs once;
-there is no database advisory lock around them, which is one reason the
-supported deployment is one API instance. There is currently no
-event/execution retention, archival, or projection-rebuild job; task rows are
-the only data the reaper trims.
+Migrations (`000001`–`000004`) are tracked in `schema_migrations` and each
+version runs once; there is no database advisory lock around them, which is
+one reason the supported deployment is one API instance. There is currently no
+event/execution retention, archival, or projection-rebuild job; finished task
+rows (hourly reaper, 24 h retention) and expired sessions (hourly relayd
+housekeeping) are the only data trimmed automatically.
 
 ## 12. Failure modes
 
@@ -550,6 +642,8 @@ the only data the reaper trims.
 | Workflow code changed incompatibly | Replay detects mismatch/missing/extra calls or timers and ends in non-deterministic failure. | Version workflows and don't alter in-flight behavior. |
 | Concurrent workflow replays | First transaction succeeds; stale append gets `ErrConcurrentUpdate` and is discarded; winner's task re-derives. | Extra workflow tasks can cause redundant replay, not duplicate state. |
 | Duplicate fact append | `activity_results` conflict returns `ErrDuplicate`; no second event. | Activity body may already have run; see side-effect contract. |
+| Concurrent/retried start with the same Idempotency-Key | Unique partial index rejects the loser; engine/API return the winner's execution (`200` on replay). | Key is global and first-write-wins; no payload fingerprint check. |
+| Expired sessions accumulate | Access deletes expired rows immediately; relayd also sweeps at boot and hourly. | A sleeping free instance does not sweep until it wakes. |
 | Cancel requested | Durable `WorkflowCancelRequested` + workflow task; new signals are rejected and `WaitForSignal` returns `ErrCancelled` when its mailbox is empty; saga compensates; ends `WorkflowCancelled`. | In-flight activities/timers are awaited, not aborted. |
 | Postgres unavailable | Health returns 503; API requests error; worker claim/append loops log and retry on their poll intervals. | No processing until database returns. |
 | Render free instance asleep | Tasks/events remain in Postgres; no workers or timers run until the instance wakes. | Deadlines can be missed while asleep; use an always-on instance for real timers. |
@@ -568,25 +662,37 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   replay. Cost grows roughly linearly with history length (see
   [`benchmarks.md`](benchmarks.md): ~5.6 ms for 1,000 activities on the
   development laptop, including JSON decoding).
-- **Unbounded history/execution growth.** Only finished task rows are purged
-  after 24 h (hourly check). Events and executions have no retention or
-  archival policy yet.
+- **Unbounded history/execution growth.** Only finished task rows (after 24 h,
+  hourly check) and expired sessions (hourly check) are purged. Events and
+  executions have no retention or archival policy yet.
+- **Idempotency keys are global and permanent.** Creation keys live on the
+  execution row with no TTL or cleanup, and there is no request-body hash: a
+  repeated key returns the original execution even if the caller intended a
+  different input. Clients must allocate one key per logical start. Keys with
+  the same value across different clients collide.
 - **Polling SSE.** One DB query per connected stream every 250 ms while idle;
   LISTEN/NOTIFY is a possible future optimization behind the same endpoint.
 - **Signal consumption is not an event.** Mailbox semantics are correct for
   early approvals, but audit/UI cannot show the exact replay step that
   consumed a signal without an explicit `SignalConsumed` design.
-- **Single-instance operational state.** Login rate limiting, chaos settings,
-  and many operational behaviors are in-memory; embedded migrations take no
-  advisory lock. Multiple API replicas need those addressed even though the
-  `SKIP LOCKED` queue and optimistic store guards are already multi-worker
-  aware. Running one instance is the supported topology today.
+- **Single-instance operational state.** Login/signup rate limiting, chaos
+  settings, and many operational behaviors are in-memory; embedded migrations
+  take no advisory lock. Multiple API replicas need those addressed even though
+  the `SKIP LOCKED` queue, optimistic store guards, idempotent start key, and
+  housekeeping deletes are already multi-worker/replica safe. Running one
+  instance is the supported topology today.
+- **Metrics are public.** `GET /metrics` has no auth so a scraper needs no
+  credentials; it exposes workflow names/versions only through the bounded
+  `workflow` label on terminal counters, not inputs or outputs. Put it behind
+  network policy if workflow names are sensitive.
 - **Free-tier serverless sleeps.** Render sleeping stops workers/timers and
   Neon may suspend; this affects wall-clock timers but not stored state.
 - **Activity timeout is per attempt**, and Go activity contexts are cancelled
   at timeout, but external systems may still complete work after a timeout;
   idempotency remains required.
-- **No RBAC/audit log.** A single seeded admin is the only account model.
+- **No RBAC/audit log.** The seeded admin and self-serve signup accounts share
+  full control; there are no roles, ownership boundaries, email verification,
+  or per-user audit trail.
 
 ## 14. Evidence and verification
 
@@ -603,10 +709,16 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   an injected failure, and late-cancel no-op.
 - **Benchmarks:** reproducible engine/Postgres/HTTP benchmarks and recorded
   results in [`benchmarks.md`](benchmarks.md), including environment caveats.
-- **Auth and transport checks:** auth service/session tests, API middleware
-  tests, BFF routes, and CI (`.github/workflows/ci.yml`) running `gofmt`,
-  `go vet`, `go test -race ./...` against a Postgres service container, and
-  build.
+- **Auth and transport checks:** auth/signup/session tests, API middleware and
+  observability tests (including request IDs and metrics), dashboard vitest
+  tests for presets, graph derivation and list query encoding, and Go CI
+  (`.github/workflows/ci.yml`) running `gofmt`, `go vet`, `go test -race ./...`
+  against a Postgres service container, and `go build ./...`. Run the dashboard
+  checks locally with `cd web && npm test && npm run typecheck && npm run build`.
+- **Scale-polish checks:** real-Postgres tests cover filtered keyset pagination
+  with timestamp ties, concurrent idempotent starts converging on one execution,
+  and expired-session deletion; `cmd/relayd` tests cover JSON logging and the
+  periodic session-housekeeping loop.
 - **Manual demo:** local quickstart in [`README.md`](../README.md); live
   dashboard at <https://relay-five-henna.vercel.app>; optional chaos controls
   require `CHAOS_ENABLED=true` on the API (do not enable on a public
@@ -621,3 +733,4 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
 - [ADR 0005](adr/0005-timers-as-delayed-tasks.md) — timers are delayed tasks
 - [ADR 0006](adr/0006-cancellation-runs-compensation.md) — cancellation runs compensation
 - [ADR 0007](adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
+- [ADR 0008](adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and background housekeeping

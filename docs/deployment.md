@@ -21,7 +21,7 @@ local environment.
    ▼
  Vercel: Next.js dashboard
    │  server components: API_URL + forwarded relay_session cookie
-   │  browser islands: /api/relay/*, /api/auth/login, /api/auth/logout
+   │  browser islands: /api/relay/*, /api/auth/login, /api/auth/signup, /api/auth/logout
    ▼
  Render (or Fly): relayd, one Docker image
    │  migrations -> HTTP API + worker pool in one long-lived process
@@ -68,7 +68,7 @@ local environment.
    postgresql://USER:PASSWORD@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require
    ```
 
-3. Keep it for the API's `DATABASE_URL`. Migrations (`000001`–`000003`) are
+3. Keep it for the API's `DATABASE_URL`. Migrations (`000001`–`000004`) are
    embedded in `relayd` and run automatically on boot, tracked in
    `schema_migrations`; there is no separate migration step. Do not run two API
    instances against a fresh database at the same time because migrations take
@@ -91,22 +91,31 @@ local environment.
 
    Optional: `WORKER_COUNT` (default `4`), `LEASE_DURATION` (`30s`),
    `POLL_INTERVAL` (`500ms`), `ACTIVITY_TIMEOUT` (`30s`), `SHUTDOWN_TIMEOUT`
-   (`10s`), `LOG_LEVEL` (`info`), `CORS_ORIGINS` (default
-   `http://localhost:3000`; the dashboard's BFF does not need it),
+   (`10s`), `LOG_LEVEL` (`info`), `LOG_FORMAT` (`text`; set `json` for
+   structured logs), `CORS_ORIGINS` (default `http://localhost:3000`; the
+   dashboard's BFF does not need it), `SIGNUP_ENABLED` (default `true`; set
+   `false` to close public registration on a private deployment),
    `SESSION_TTL` (`24h`), `SESSION_ABSOLUTE_TTL` (`720h`). Do **not** set
    `CHAOS_ENABLED=true` on a public deployment.
-3. Deploy, then verify health and auth:
+3. Deploy, then verify health, auth, metrics, and migrations:
 
    ```bash
    curl -s https://<service>.onrender.com/api/v1/health
    # {"data":{"status":"ok"}}
    curl -s -o /dev/null -w "%{http_code}\n" https://<service>.onrender.com/api/v1/executions
    # 401 — no credentials
+   curl -s -o /dev/null -w "%{http_code}\n" https://<service>.onrender.com/metrics
+   # 200 — public Prometheus text
+   curl -s https://<service>.onrender.com/api/v1/workflows \
+     -H "Authorization: Bearer $RELAY_API_TOKEN"
+   # {"data":[{"name":"hello","version":1},...]}
    ```
 
    On the free tier, the first call after inactivity may take ~50 s. The API
    seeds the admin account from `ADMIN_EMAIL`/`ADMIN_PASSWORD` on boot
-   (`EnsureUser` is idempotent and does not overwrite an existing password).
+   (`EnsureUser` is idempotent and does not overwrite an existing password),
+   applies migration `000004` (execution idempotency key and pagination
+   indexes), and starts the hourly session-purge goroutine.
 
 ### Alternative: Fly.io (always-on)
 
@@ -169,13 +178,15 @@ machines may require a small paid plan.
    origin's BFF routes, and `API_URL` stays server-side.
 4. Deploy, then open `https://<project>.vercel.app/dashboard`. With no session
    you are redirected to `/signin`; sign in with `ADMIN_EMAIL` /
-   `ADMIN_PASSWORD`. The `(dashboard)` layout validates the session against
+   `ADMIN_PASSWORD`, or create an account at `/signup` when the API allows
+   signup. The `(dashboard)` layout validates the session against
    `GET /api/v1/auth/me` on the server.
 
 The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` in production
 (`NODE_ENV=production`), so the dashboard must be served over HTTPS — Vercel
-does this by default. Login is rate-limited per email in-process (5 failed
-attempts in a rolling 15-minute window); a successful login resets the counter.
+does this by default. Login and signup share the BFF cookie exchange and are
+rate-limited per email in-process (5 attempts in a rolling 15-minute window;
+successful authentication resets the matching bucket).
 
 ## 4. Verify the CLI against production
 
@@ -214,10 +225,11 @@ provides the same name; otherwise use a reachable host/database network.
 
 - **One API instance.** The queue (`FOR UPDATE SKIP LOCKED` + leases) supports
   concurrent workers and is multi-worker safe, and optimistic sequence guards
-  protect event appends. However migrations take no advisory lock, and the
-  chaos controller and login rate limiter live in memory. One `relayd` instance
-  is the supported topology today; multiple replicas need those addressed
-  first.
+  protect event appends. Creation idempotency, keyset pagination, and
+  housekeeping deletes are database-backed, so those are safe across replicas.
+  However migrations take no advisory lock, and the chaos controller plus the
+  login/signup rate limiters live in memory. One `relayd` instance is the
+  supported topology today; multiple replicas need those addressed first.
 - **SSE and serverless timeouts.** The event stream sends the full history,
   then tails new events until the execution is terminal. A reconnect replays
   from sequence 0, and the client ignores duplicate sequence numbers (plus
@@ -241,7 +253,22 @@ provides the same name; otherwise use a reachable host/database network.
 - **Session expiry and cleanup.** Sessions survive API restarts because they
   live in Postgres. Sliding expiry renews when less than half of `SESSION_TTL`
   remains, capped by `SESSION_ABSOLUTE_TTL`; expired sessions are rejected and
-  deleted on access. There is no background session purge job in `relayd`.
+  deleted on access. `relayd` also deletes expired rows at boot and hourly; the
+  sweep only runs while the instance is awake.
+- **Self-serve signup is on by default.** `SIGNUP_ENABLED=true` lets anyone
+  who can reach the API create an account and session. Set
+  `SIGNUP_ENABLED=false` on a private deployment; `/signup` will surface the
+  API's `403` error. There is no email verification or role model: all
+  accounts, including the seeded admin, have full control. Signup is
+  rate-limited per email in memory (5 attempts per 15 minutes, separate from
+  login buckets).
+- **Observability.** `GET /metrics` is public and serves Prometheus text for
+  execution outcomes, task claims/durations/retries, lease expiries, and HTTP
+  request counts/latencies. Every response carries `X-Request-Id`; set
+  `LOG_FORMAT=json` to emit structured logs with `request_id` for log
+  shippers. Metrics labels carry workflow names, task kinds, methods, routes,
+  and statuses — not execution inputs or outputs; avoid secrets in workflow
+  names.
 - **Neon cold starts.** Neon's free tier suspends idle computes; the first
   query after suspension takes a moment. Combined with Render sleep, the first
   dashboard/API action can take roughly a minute. Opening the dashboard (or
@@ -253,7 +280,10 @@ provides the same name; otherwise use a reachable host/database network.
   `TEST_DATABASE_URL` instead. To try chaos in the dashboard locally, run
   `relayd` with `CHAOS_ENABLED=true` and configure it from the detail page.
 - **No event retention yet.** The task reaper purges finished task rows after
-  24h (hourly check), but event history and execution rows are kept. See
+  24h and the background housekeeping purges expired sessions hourly, but event
+  history and execution rows (including their creation idempotency keys) are
+  kept. Minimal list requests use cursor pagination (`?status=&limit=&cursor=`)
+  so the dashboard never loads the entire history at once. See
   [`architecture.md`](architecture.md#13-recording-accuracy-limits-and-deliberate-tradeoffs).
 - **Costs.** The live setup fits free tiers for a demo: Neon free project,
   Render free web service (sleeps when idle), and Vercel Hobby. An always-on

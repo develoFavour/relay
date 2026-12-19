@@ -23,6 +23,7 @@ cached for reads. Replay reconstructs state by folding the event history.
 - Projections are written in the same transaction as events; there is no
   projection-rebuild command yet.
 - Storage grows with history; there is no event retention or compaction policy
-  yet (task rows are the only data purged today).
+  yet (finished task rows and expired sessions are purged, but events and
+  executions are kept).
 - Every new behavior must be expressed as an event, which is a deliberate design
   constraint: events are the contract with replay.
