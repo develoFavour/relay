@@ -929,13 +929,15 @@ func TestAPIKeyPersistence(t *testing.T) {
 		t.Fatalf("deleted key error = %v, want ErrNotFound", err)
 	}
 
-	// Expired keys are purged by deadline; active ones survive.
+	// Expired keys are purged by deadline; active ones survive. The first
+	// key was already revoked above, so only the other account's expired
+	// key remains to be purged.
 	n, err := st.DeleteExpiredAPIKeys(ctx, now.Add(36*time.Hour))
 	if err != nil {
 		t.Fatalf("delete expired keys: %v", err)
 	}
-	if n != 2 {
-		t.Fatalf("deleted %d expired keys, want 2", n)
+	if n != 1 {
+		t.Fatalf("deleted %d expired keys, want 1", n)
 	}
 	if _, err := st.GetAPIKeyByHash(ctx, "hash-two"); err != nil {
 		t.Fatalf("unexpired key was removed: %v", err)
