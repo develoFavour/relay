@@ -206,6 +206,7 @@ export default function DocsPage() {
                     "Durable timers and signal delivery",
                     "Cancellation and saga compensation",
                     "Dashboard, SSE streams, and Prometheus metrics",
+                    "Account-scoped API keys with expiry and revocation",
                   ]}
                 />
                 <ResponsibilityCard
@@ -223,8 +224,8 @@ export default function DocsPage() {
               <div className="rounded-[24px] border border-cloud bg-snow p-5">
                 <p className="text-[13px] leading-[1.6] text-steel">
                   <span className="font-semibold text-obsidian">Deployment scope:</span> Relay is
-                  self-hosted. Project and environment management, per-account API keys, and remote
-                  worker registration are not part of this release. See{" "}
+                  self-hosted. Project and environment management, per-key permission scopes, and
+                  remote worker registration are not part of this release. See{" "}
                   <a href="#boundaries" className="font-medium text-graphite underline decoration-mist underline-offset-2 hover:text-obsidian">
                     Limitations
                   </a>
