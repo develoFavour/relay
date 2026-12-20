@@ -16,6 +16,10 @@ const request: Requester = async <T>(path: string, init?: RequestInit): Promise<
   if (!res.ok) {
     throw toApiError(res.status, body);
   }
+  // Revocations and other no-content responses carry no envelope.
+  if (res.status === 204 || body === null) {
+    return undefined as T;
+  }
   return (body as { data: T }).data;
 };
 

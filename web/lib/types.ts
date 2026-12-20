@@ -79,3 +79,22 @@ export interface ChaosState {
   failActivities: number;
   activityDelayMs: number;
 }
+
+// Per-account API keys. The plaintext token is returned once, at creation.
+export interface APIKey {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt?: string;
+}
+
+export interface CreatedAPIKey extends APIKey {
+  token: string;
+}
+
+export interface CreateAPIKeyRequest {
+  name: string;
+  expiresInDays?: number;
+}

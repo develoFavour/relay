@@ -37,6 +37,9 @@ async function requestEnvelope<T, M = Record<string, unknown>>(
   if (!res.ok) {
     throw toApiError(res.status, body);
   }
+  if (res.status === 204 || body === null) {
+    return { data: undefined as T };
+  }
   return body as { data: T; meta?: M };
 }
 

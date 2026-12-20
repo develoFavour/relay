@@ -76,6 +76,10 @@ must not be publicly open. Options considered:
   `SIGNUP_ENABLED=false` closes registration without removing existing
   accounts; `users`/`sessions` are structured to add roles later without a
   schema rewrite.
+- **Account API keys:** machine clients can authenticate with dashboard-issued
+  per-account keys instead of the shared deployment token. They carry the same
+  account scope as sessions, are stored hashed, expire, and can be revoked
+  (ADR 0010). Key management itself remains session-only.
 - Public `/metrics` is unauthenticated to keep scraping simple; put it behind
   network policy if workflow names are sensitive.
 - Server components call the Go API directly (with the forwarded cookie);

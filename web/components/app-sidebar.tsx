@@ -10,6 +10,7 @@ import {
   CircleDot,
   Clock,
   ExternalLink,
+  KeyRound,
   LayoutDashboard,
   LogOut,
 } from "lucide-react";
@@ -96,6 +97,25 @@ export function AppSidebar({ userEmail }: { userEmail?: string }) {
                   </SidebarMenuItem>
                 );
               })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <SidebarGroup>
+          <SidebarGroupLabel>Account</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
+                  isActive={pathname === "/api-keys"}
+                  tooltip="API keys"
+                >
+                  <Link href="/api-keys">
+                    <KeyRound />
+                    <span>API keys</span>
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

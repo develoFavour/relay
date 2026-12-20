@@ -1,5 +1,8 @@
 import type {
+  APIKey,
   ChaosState,
+  CreateAPIKeyRequest,
+  CreatedAPIKey,
   Execution,
   ExecutionEvent,
   ListExecutionsParams,
@@ -67,6 +70,14 @@ export function createApi(request: Requester) {
         method: "POST",
         body: JSON.stringify(payload),
       }),
+    listAPIKeys: () => request<APIKey[]>("/auth/api-keys"),
+    createAPIKey: (req: CreateAPIKeyRequest) =>
+      request<CreatedAPIKey>("/auth/api-keys", {
+        method: "POST",
+        body: JSON.stringify(req),
+      }),
+    revokeAPIKey: (id: string) =>
+      request<void>(`/auth/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   };
 }
 

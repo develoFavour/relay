@@ -146,6 +146,8 @@ npm run dev                     # http://localhost:3000
   paginated with queue stats, plus a Start Execution drawer populated from
   `GET /api/v1/workflows` (curated Travel Booking/Hello presets plus generic
   presets for other registered workflows)
+- `/api-keys` — generate, list, and revoke account-scoped API keys; the plaintext
+  token is shown once and only its hash is stored
 - `/executions/{id}` — live detail: DAG, event timeline, replay scrubber,
   signal/cancel actions, chaos controls
 
@@ -162,17 +164,26 @@ stored in a first-party `HttpOnly`, `SameSite=Lax` cookie (`relay_session`,
 `/api/auth/signup`; self-serve registration is enabled by default and can be
 closed with `SIGNUP_ENABLED=false`. Sessions slide on activity and are
 hard-capped by `SESSION_ABSOLUTE_TTL`; logout revokes the database session and
-clears the cookie, and `relayd` sweeps expired sessions hourly. Machine clients
-(CLI, scripts) authenticate with `Authorization: Bearer $RELAY_API_TOKEN`
-instead.
+clears the cookie, and `relayd` sweeps expired sessions and API keys hourly.
+
+Machine clients (CLI, scripts, backend services) should use a dashboard-issued
+**account API key**. Open `/api-keys`, name the key, pick an expiry (30, 90, or
+365 days), and copy the `relay_ak_…` token once when it is shown. Relay stores
+only its SHA-256 hash and a short display prefix. Send it as
+`Authorization: Bearer relay_ak_…`; it authenticates as its owning account and
+can only read or control that account's executions. Expired, revoked, and
+unknown keys return `401`; revoking in the dashboard takes effect immediately.
+Key management itself requires a dashboard session (API keys and the operator
+token get `403`). The deployment-wide `RELAY_API_TOKEN` remains the operator
+credential for bootstrap and operations; see [ADR 0010](docs/adr/0010-per-account-api-keys.md).
 
 Dashboard accounts are isolated per owner: a session only lists, starts, and
 controls executions it owns, and its stats count only its own work. Other
 accounts' execution IDs return `404`, and idempotency keys are scoped per
-owner so reusing a key never returns another account's execution. The bearer
-token is the operator scope: it can see and control all executions and starts
-unowned ones. Legacy rows from before migration `000005` are assigned to the
-earliest account when one exists.
+owner so reusing a key never returns another account's execution. The operator
+bearer token (`RELAY_API_TOKEN`) spans every execution and starts unowned ones.
+Legacy rows from before migration `000005` are assigned to the earliest account
+when one exists.
 
 ## API
 
@@ -183,7 +194,10 @@ earliest account when one exists.
 | `POST` | `/api/v1/auth/login` | Exchange email/password for a session token |
 | `POST` | `/api/v1/auth/signup` | Create an account and session (`SIGNUP_ENABLED`, default on) |
 | `POST` | `/api/v1/auth/logout` | Revoke the current session |
-| `GET`  | `/api/v1/auth/me` | Current principal (session or token) |
+| `GET`  | `/api/v1/auth/me` | Current principal (session, API key, or operator token) |
+| `GET`  | `/api/v1/auth/api-keys` | List the session account's API keys (metadata only) |
+| `POST` | `/api/v1/auth/api-keys` | Issue an account API key; returns the token once |
+| `DELETE` | `/api/v1/auth/api-keys/{id}` | Revoke one of the session account's API keys |
 | `GET`  | `/api/v1/workflows` | Registered workflow names and versions |
 | `POST` | `/api/v1/executions` | Start an execution; optional `Idempotency-Key` header (scoped per owner) |
 | `GET`  | `/api/v1/executions` | List executions with `status`, `limit`, and cursor pagination (account-scoped) |
@@ -198,13 +212,14 @@ earliest account when one exists.
 
 `GET /api/v1/health`, `POST /api/v1/auth/login`, `POST /api/v1/auth/signup`
 (respecting `SIGNUP_ENABLED`), and `GET /metrics` are public. Every other route
-requires either a session cookie (`relay_session`) or
-`Authorization: Bearer $RELAY_API_TOKEN`. Cookie-authenticated mutations that
-present an `Origin` header outside `CORS_ORIGINS` are rejected with `403`;
-bearer requests are exempt from the cookie origin check. Session callers only
-see and control executions owned by their account (foreign IDs return `404`);
-the bearer token is an operator credential with access to every execution and
-starts unowned executions.
+requires a dashboard session cookie (`relay_session`), a per-account API key,
+or the deployment operator token, all sent as `Authorization: Bearer …`.
+Cookie-authenticated mutations that present an `Origin` header outside
+`CORS_ORIGINS` are rejected with `403`; bearer requests are exempt from the
+cookie origin check. Session and API-key callers only see and control
+executions owned by their account (foreign IDs return `404`); the operator
+token spans every execution and starts unowned ones. Key management endpoints
+accept only dashboard sessions.
 
 Responses use a consistent envelope: `{"data": ...}` on success and
 `{"error": {"code": "...", "message": "..."}}` on failure. When more executions
@@ -231,7 +246,8 @@ go run ./cmd/relay-cli health
 
 The API URL defaults to `$RELAY_API_URL` or `http://localhost:8080` and can be
 overridden with `-api URL`. When the API requires authentication, export
-`RELAY_API_TOKEN`; the CLI sends it as a bearer token.
+`RELAY_API_TOKEN` to a dashboard-issued account API key (recommended) or the
+deployment operator token; the CLI sends it as a bearer token.
 
 ## Configuration
 
@@ -252,7 +268,7 @@ your shell or platform settings.
 | `LOG_FORMAT` | `text` (`json` for structured logs) |
 | `CORS_ORIGINS` | `http://localhost:3000` |
 | `CHAOS_ENABLED` | `false` |
-| `RELAY_API_TOKEN` | _(empty: bearer auth disabled)_ |
+| `RELAY_API_TOKEN` | _(empty: operator bearer auth disabled; account API keys are managed in the dashboard)_ |
 | `ADMIN_EMAIL` | _(empty: no admin seeded)_ |
 | `ADMIN_PASSWORD` | _(empty: no admin seeded)_ |
 | `SIGNUP_ENABLED` | `true` (set `false` to close self-serve signup) |
@@ -328,6 +344,7 @@ explicitly via `make test-chaos`, and `go build ./...`. The dashboard job runs
 - [ADR 0007](docs/adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
 - [ADR 0008](docs/adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and housekeeping
 - [ADR 0009](docs/adr/0009-execution-ownership.md) — per-account execution ownership and operator scope
+- [ADR 0010](docs/adr/0010-per-account-api-keys.md) — dashboard-issued per-account API keys with expiry and revocation
 
 ## Roadmap
 
@@ -338,7 +355,7 @@ explicitly via `make test-chaos`, and `go build ./...`. The dashboard job runs
 - [x] **Week 5** — dashboard: executions list, DAG, live event timeline, actions
 - [x] **Week 6** — cancellation with compensation, replay scrubber, chaos controls, metrics
 - [x] **Week 7** — property tests, chaos suite, benchmarks, production architecture doc
-- [x] **Post-Week 7** — self-serve signup, workflow start UI, Prometheus metrics and structured logs, cursor pagination, idempotent starts, per-account execution isolation, background housekeeping
+- [x] **Post-Week 7** — self-serve signup, workflow start UI, Prometheus metrics and structured logs, cursor pagination, idempotent starts, per-account execution isolation, background housekeeping, dashboard-issued per-account API keys
 - [ ] **Week 8** — demo video, written walkthrough, v0.1.0 tag (live deployment complete)
 
 ## License

@@ -51,3 +51,8 @@ export async function POST(request: NextRequest, ctx: RouteContext) {
   const { path } = await ctx.params;
   return forward(request, path, "POST");
 }
+
+export async function DELETE(request: NextRequest, ctx: RouteContext) {
+  const { path } = await ctx.params;
+  return forward(request, path, "DELETE");
+}

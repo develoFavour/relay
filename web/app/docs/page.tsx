@@ -1,6 +1,5 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { ApiTokenGenerator } from "@/components/ApiTokenGenerator";
 import { GITHUB_URL, SiteFooter, SiteHeader } from "@/components/site-chrome";
 
 export const metadata: Metadata = {
@@ -38,7 +37,7 @@ const ADOPTION_STEPS = [
   {
     n: "04",
     title: "Start and manage executions",
-    body: "Trigger runs from a backend service over HTTP with a bearer token, or from the CLI. Inspect, signal, and cancel runs through the dashboard.",
+    body: "Generate an account API key in the dashboard, then trigger runs from a backend service, CI, or the CLI. Inspect, signal, and cancel runs through the dashboard.",
   },
 ];
 
@@ -49,7 +48,7 @@ const PRODUCTION_CONFIG = [
   },
   {
     name: "RELAY_API_TOKEN",
-    why: "Unique deployment secret sent by backend services and the CLI as a bearer token. Generate a value per deployment; an empty value disables bearer authentication.",
+    why: "Deployment-wide operator bearer token for bootstrap and operations. Account API keys are generated per user in the dashboard instead; an empty RELAY_API_TOKEN disables the operator bearer credential.",
   },
   {
     name: "CORS_ORIGINS",
@@ -62,7 +61,7 @@ const PRODUCTION_CONFIG = [
 ];
 
 const ENDPOINTS: {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
   path: string;
   purpose: string;
   isPublic?: boolean;
@@ -72,7 +71,10 @@ const ENDPOINTS: {
   { method: "POST", path: "/api/v1/auth/login", purpose: "Exchange email/password for a session token", isPublic: true },
   { method: "POST", path: "/api/v1/auth/signup", purpose: "Create an account and session (when signup is enabled)", isPublic: true },
   { method: "POST", path: "/api/v1/auth/logout", purpose: "Revoke the current session" },
-  { method: "GET", path: "/api/v1/auth/me", purpose: "Current principal (session or token)" },
+  { method: "GET", path: "/api/v1/auth/me", purpose: "Current principal (session, API key, or operator token)" },
+  { method: "GET", path: "/api/v1/auth/api-keys", purpose: "List the session account's API keys" },
+  { method: "POST", path: "/api/v1/auth/api-keys", purpose: "Issue an account API key; the token is returned once" },
+  { method: "DELETE", path: "/api/v1/auth/api-keys/{id}", purpose: "Revoke one of the session account's API keys" },
   { method: "GET", path: "/api/v1/workflows", purpose: "Registered workflow names and versions" },
   { method: "POST", path: "/api/v1/executions", purpose: "Start an execution; optional Idempotency-Key header" },
   { method: "GET", path: "/api/v1/executions", purpose: "List executions with status, limit and cursor pagination" },
@@ -101,7 +103,7 @@ const RUNTIME_ENV = [
 ];
 
 const AUTH_ENV = [
-  { name: "RELAY_API_TOKEN", fallback: "(empty)", notes: "Bearer token for machine clients. Empty disables bearer auth." },
+  { name: "RELAY_API_TOKEN", fallback: "(empty)", notes: "Deployment-wide operator bearer token. Empty disables it. Account API keys are managed in the dashboard." },
   { name: "ADMIN_EMAIL", fallback: "(empty)", notes: "Seeds the first dashboard account on boot when paired with ADMIN_PASSWORD." },
   { name: "ADMIN_PASSWORD", fallback: "(empty)", notes: "Password for the seeded account; an existing password is not overwritten." },
   { name: "SIGNUP_ENABLED", fallback: "true", notes: "Set to false to close self-serve registration." },
@@ -428,13 +430,27 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
                 </table>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-4 md:grid-cols-3">
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
-                  <h3 className="text-[15px] font-semibold text-obsidian">Bearer token (machine clients)</h3>
+                  <h3 className="text-[15px] font-semibold text-obsidian">Account API key</h3>
                   <p className="mt-2 text-[13px] leading-[1.6] text-steel">
-                    Send <code className="font-mono text-[12px] text-graphite">Authorization: Bearer $RELAY_API_TOKEN</code>. Bearer
-                    requests use the operator scope: they can read and control all executions and start
-                    unowned executions. Use this credential only from backend services and CLI environments.
+                    Create a key under{" "}
+                    <Link href="/api-keys" className="font-medium text-obsidian underline underline-offset-4">
+                      API keys
+                    </Link>{" "}
+                    in the dashboard. Send it as{" "}
+                    <code className="font-mono text-[12px] text-graphite">Authorization: Bearer relay_ak_…</code>.
+                    The key acts as its owning account, can only touch that account&apos;s executions,
+                    and stops working when it expires or is revoked. The token is shown once.
+                  </p>
+                </div>
+                <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
+                  <h3 className="text-[15px] font-semibold text-obsidian">Operator token (deployment)</h3>
+                  <p className="mt-2 text-[13px] leading-[1.6] text-steel">
+                    Send <code className="font-mono text-[12px] text-graphite">Authorization: Bearer $RELAY_API_TOKEN</code>.
+                    This deployment-wide credential uses the operator scope: it can read and
+                    control all executions and start unowned ones. Keep it server-side and use
+                    account API keys for per-user integrations.
                   </p>
                 </div>
                 <div className="rounded-[24px] border border-cloud bg-[#fafafa] p-5">
@@ -493,17 +509,17 @@ curl -s -X POST -H 'Authorization: Bearer dev-api-token' \\
                 </dl>
                 <div className="mt-5 border-t border-cloud pt-5">
                   <h4 className="text-[14px] font-semibold text-obsidian">
-                    Generating RELAY_API_TOKEN and ADMIN_PASSWORD
+                    Generating ADMIN_PASSWORD and RELAY_API_TOKEN
                   </h4>
                   <p className="mt-1.5 text-[13px] leading-[1.6] text-steel">
-                    Relay does not issue shared secrets. The deployment operator generates each value
-                    once, stores it in the host&apos;s environment settings, and supplies the same
-                    token to backend services and CI/CLI environments. Never commit a secret or reuse
-                    a value from documentation.
+                    The deployment operator generates these two bootstrap secrets once, stores them
+                    in the host&apos;s environment settings, and never commits them. Account API keys
+                    are different: sign in to the dashboard and issue them under{" "}
+                    <Link href="/api-keys" className="font-medium text-obsidian underline underline-offset-4">
+                      API keys
+                    </Link>
+                    . Relay generates the key, stores only its hash, and shows the token once.
                   </p>
-                  <div className="mt-3">
-                    <ApiTokenGenerator />
-                  </div>
                   <div className="mt-4">
                     <CodeBlock
                       label="Terminal alternatives"
@@ -538,7 +554,7 @@ $bytes = New-Object byte[] 32
               id="cli"
               eyebrow="06 / CLI"
               title="Command-line interface"
-              lede="relay-cli communicates with a running API. The base URL defaults to $RELAY_API_URL or http://localhost:8080 and can be overridden with -api URL. Set RELAY_API_TOKEN when the API requires authentication."
+              lede="relay-cli communicates with a running API. The base URL defaults to $RELAY_API_URL or http://localhost:8080 and can be overridden with -api URL. Set RELAY_API_TOKEN to a dashboard-issued account API key (or the deployment operator token) when the API requires authentication."
             >
               <CodeBlock
                 label="terminal — relay-cli"
@@ -571,7 +587,7 @@ go run ./cmd/relay-cli health`}
               <ul className="mt-7 grid gap-x-8 gap-y-4 md:grid-cols-2">
                 {[
                   "Self-hosted only. Workflows compile into relayd. There is no hosted control plane, remote worker registration, or SDK for languages other than Go.",
-                  "Single operator token. RELAY_API_TOKEN is a deployment-wide bearer credential rather than per-account API keys. Dashboard sessions are isolated by execution ownership.",
+                  "Account-scoped API keys without granular scopes. Keys inherit their account's execution access, expire after 1–3650 days (90 by default), and can be revoked; per-key permissions are not implemented. RELAY_API_TOKEN remains a deployment-wide operator credential.",
                   "No project or environment management UI. Configuration is supplied through the process environment or hosting platform.",
                   "Deployment-wide operational surfaces. /metrics and /api/v1/chaos (when enabled) apply to the entire deployment. Keep chaos disabled on public instances.",
                   "Free-tier demo sleeping. On a sleeping instance, state and timers persist in PostgreSQL, but workers and timers resume only after the instance wakes.",

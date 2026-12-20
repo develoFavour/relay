@@ -44,7 +44,9 @@ Options considered:
   found, so reusing a key cannot return someone else's execution.
 - The `RELAY_API_TOKEN` bearer principal is the **operator scope**: it can
   list/read/control every execution and starts unowned executions. Requests
-  when auth is disabled behave the same way (local dev/tests).
+  when auth is disabled behave the same way (local dev/tests). Per-account API
+  keys (ADR 0010) are account principals like sessions: they own what they
+  start and only see their account's executions.
 - Migration `000005_execution_owner.sql` adds `owner_id` and owner-scoped
   indexes. Existing pre-ownership executions are assigned to the earliest
   account (normally the seeded admin) when any user exists. If no user exists

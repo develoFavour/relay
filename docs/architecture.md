@@ -24,7 +24,8 @@ that call a deterministic SDK; side effects run as activities.
    updates happen in one transaction with an optimistic sequence check.
 5. **The API is safe to expose by default.** Only health, login, signup when
    enabled, and metrics are public. Everything else requires a dashboard
-   session cookie or the configured bearer token.
+   session cookie, a dashboard-issued account API key, or the deployment
+   operator bearer token.
 
 ## 2. Deployed topology (live)
 
@@ -59,7 +60,7 @@ The live free-tier deployment has three pieces:
   binary on distroless. `relayd` runs embedded migrations, the HTTP API, and
   the worker pool in a single long-lived process (ADR 0002).
 - **Neon** stores all durable state: executions, events, tasks, activity-result
-  keys, users and sessions. Nothing essential lives only in process memory.
+  keys, users, sessions, and API keys. Nothing essential lives only in process memory.
 
 **Free-tier production caveat.** Render's free web instance sleeps after
 inactivity, and its background workers stop with it. Execution and task rows
@@ -291,12 +292,13 @@ process.
 - **Retention:** about once an hour the reaper deletes `done`/`failed` task
   rows created more than `TaskRetention` ago (default 24 h). Events and
   executions are not purged by this mechanism.
-- **Session housekeeping:** `relayd` also starts a housekeeping goroutine that
-  sweeps expired sessions at boot and hourly. It calls
-  `auth.Service.PurgeExpired`, deleting rows whose sliding `expires_at` or hard
-  `absolute_expires_at` is already past. The sweep runs alongside the worker
-  pool and stops on the root context; deletion is idempotent, so overlapping
-  sweeps or multiple instances are harmless.
+- **Auth housekeeping:** `relayd` also starts a housekeeping goroutine that
+  sweeps expired sessions and API keys at boot and hourly. It calls
+  `auth.Service.PurgeExpired`, deleting sessions whose sliding `expires_at` or
+  hard `absolute_expires_at` is already past and API keys whose `expires_at`
+  has passed. The sweep runs alongside the worker pool and stops on the root
+  context; deletion is idempotent, so overlapping sweeps or multiple instances
+  are harmless.
 - **Panic recovery:** each task runs under a `defer recover` in the worker. A
   panic from user workflow/activity code is logged with a stack and becomes a
   normal task error, so one bad execution cannot crash the process; retries and
@@ -450,6 +452,24 @@ Authentication is implemented in `internal/auth` and exposed through
   operator scope: it sees every execution and starts unowned ones. There is
   still no RBAC, sharing, or per-user audit trail.
 
+### API keys
+
+- Per-account machine credentials are issued from the dashboard (`/api-keys`)
+  via `GET`/`POST`/`DELETE /api/v1/auth/api-keys` (ADR 0010). Only dashboard
+  sessions may manage keys; API keys and the operator token get `403`.
+- A key is a 256-bit random token prefixed `relay_ak_`. The API stores only
+  `SHA-256(token)` in `api_keys.key_hash` (unique) plus a short display
+  `prefix`; the plaintext token is returned once on creation and never stored
+  or listed again.
+- Keys carry a name and explicit `expires_at` (1–3650 days, default 90), and
+  record best-effort `last_used_at`. Authentication is a hash lookup, so
+  revocation deletes the row and takes effect immediately; expired keys are
+  rejected and purged by the hourly auth sweep.
+- An authenticated API key resolves to a `principal{kind: "api_key"}` with its
+  `UserID`; execution scoping (`userScope`) treats it exactly like a session
+  for that account, including owning newly started executions. Foreign
+  execution IDs return `404`.
+
 ### Sessions
 
 - Login generates 32 random bytes from `crypto/rand`, base64url-encodes them
@@ -470,19 +490,22 @@ Authentication is implemented in `internal/auth` and exposed through
   **metrics** (`GET /metrics`) are public. Login returns the token in JSON; it
   does not set a cookie. Metrics are unauthenticated so Prometheus can scrape
   them.
-- Every other route, including `/api/v1/auth/me`, `/api/v1/auth/logout`, all
-  execution/workflow/stats/chaos routes, requires either:
+- Every other route, including `/api/v1/auth/me`, `/api/v1/auth/logout`, API-key
+  management, and all execution/workflow/stats/chaos routes, requires one of:
   - `Authorization: Bearer <RELAY_API_TOKEN>` compared with constant-time
-    compare (machine clients/CLI, when the token is configured), or
+    compare (deployment operator credential, when configured),
+  - `Authorization: Bearer relay_ak_…` resolved by `auth.Service.AuthenticateAPIKey`
+    to its owning account (unknown, expired, and revoked keys all return `401`),
+    or
   - the `relay_session` cookie validated by `auth.Service.Authenticate`.
-- **Execution ownership:** session principals are scoped to their
-  `session.UserID`. Starting an execution stamps `owner_id`; list and stats
-  queries add an owner predicate; get/events/stream/cancel/signal first load
-  the execution and return `404` unless it is owned by the caller. The bearer
-  token is an operator principal with access to all executions. In domains the
-  zero UUID means unowned/operator. Idempotency-key lookups and unique indexes
-  are scoped per owner (`(owner_id, idempotency_key)` plus a separate partial
-  index for unowned rows), so one account reusing another's key gets its own
+- **Execution ownership:** session and API-key principals are scoped to their
+  `UserID`. Starting an execution stamps `owner_id`; list and stats queries add
+  an owner predicate; get/events/stream/cancel/signal first load the execution
+  and return `404` unless it is owned by the caller. The operator bearer token
+  is an operator principal with access to all executions. In domains the zero
+  UUID means unowned/operator. Idempotency-key lookups and unique indexes are
+  scoped per owner (`(owner_id, idempotency_key)` plus a separate partial index
+  for unowned rows), so one account reusing another's key gets its own
   execution, never the other account's row. Migration `000005` backfills
   existing rows to the earliest account when any user exists (ADR 0009).
 - **Cookie flags:** the Next.js login route sets `HttpOnly`, `SameSite=Lax`,
@@ -508,15 +531,19 @@ Authentication is implemented in `internal/auth` and exposed through
   `POST /api/v1/auth/signup`; `/signin` and `/signup` share one form component.
 - `/api/auth/logout` calls the Go API logout endpoint with the cookie
   (best effort) and always clears the cookie in the browser.
-- `/api/relay/[...path]` forwards GET and POST requests to
+- `/api/relay/[...path]` forwards GET, POST, and DELETE requests to
   `/api/v1/<path>` with the cookie, content-type and request body, returns
   `502` when the API is unreachable, and passes response bodies through
-  unchanged. This is what lets SSE stream through.
+  unchanged. This is what lets SSE stream through and lets the dashboard revoke
+  API keys.
 - Server components call the Go API directly via `API_URL` with the forwarded
   cookie; client islands use the BFF. Both share endpoint definitions in
   `web/lib/api-shared.ts`. The `(dashboard)` layout checks for a cookie and
   calls `GET /api/v1/auth/me` before rendering; a missing/expired session
   redirects to `/signin`.
+- `/api-keys` lists the account's key metadata and provides generate/copy-once
+  and revoke controls. The plaintext token exists only in component state
+  immediately after creation.
 - `/dashboard` keeps `status` and `cursor` in the URL and asks the API for one
   page at a time (`limit=25`); changing a status filter drops the cursor.
   `GET /api/v1/workflows` populates the Start Execution drawer with curated
@@ -549,9 +576,9 @@ and workflow code is not invoked inline in HTTP handlers.
 version. `GET /api/v1/executions` is server-filtered and cursor-paginated:
 
 - `status` accepts any lifecycle status or `all`/empty for no filter.
-- Session calls are implicitly filtered to the authenticated account's rows;
-  the operator bearer token lists every owner's rows. Cursor pages are built
-  from the same filtered set.
+- Session and API-key calls are implicitly filtered to the authenticated
+  account's rows; the operator bearer token lists every owner's rows. Cursor
+  pages are built from the same filtered set.
 - `limit` defaults to 50, must be positive, and is clamped to 200.
 - `cursor` is an opaque base64url token containing the last row's
   `(created_at, id)`. The store keyset-filters `(created_at, id) < (cursor
@@ -720,12 +747,13 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   idempotency remains required.
 - **No RBAC, sharing, or audit log.** Accounts are isolated by execution
   ownership, but the seeded admin is not a privileged role and there are no
-  teams, execution sharing, email verification, or per-user audit trail. The
-  bearer token is a high-privilege operator credential that can see every
-  account's executions and should remain server-side/CLI-only. Global
-  operational surfaces (`/metrics`, `/api/v1/chaos` when enabled, workflow
-  definitions) are shared across accounts; leave chaos disabled on public
-  deployments.
+  teams, execution sharing, email verification, or per-user audit trail.
+  Per-account API keys inherit their account's access with no per-key scopes,
+  and only dashboard sessions can create or revoke them. The operator bearer
+  token is a high-privilege deployment credential that can see every account's
+  executions and should remain server-side/CLI-only. Global operational
+  surfaces (`/metrics`, `/api/v1/chaos` when enabled, workflow definitions) are
+  shared across accounts; leave chaos disabled on public deployments.
 
 ## 14. Evidence and verification
 
@@ -752,11 +780,12 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
   with `cd web && npm test && npm run typecheck && npm run build`.
 - **Scale-polish checks:** real-Postgres tests cover filtered keyset pagination
   with timestamp ties, concurrent idempotent starts converging on one execution,
-  owner-scoped list/stats/idempotency isolation, and expired-session deletion;
-  API auth tests cover foreign-account `404`s on every read/mutation/stream
-  route, isolated stats, operator-token visibility, and per-owner idempotency
-  keys; `cmd/relayd` tests cover JSON logging and the periodic
-  session-housekeeping loop.
+  owner-scoped list/stats/idempotency isolation, expired-session deletion, and
+  API-key persistence/revocation/expiry; API auth tests cover foreign-account
+  `404`s on every read/mutation/stream route, isolated stats, operator-token
+  visibility, per-owner idempotency keys, and per-account API key creation,
+  scoping, rejection, and session-only management; `cmd/relayd` tests cover
+  JSON logging and the periodic auth-housekeeping loop.
 - **Manual demo:** local quickstart in [`README.md`](../README.md); live
   dashboard at <https://relay-five-henna.vercel.app>; optional chaos controls
   require `CHAOS_ENABLED=true` on the API (do not enable on a public
@@ -773,3 +802,4 @@ These are current, tested limits; see also [`design-notes.md`](design-notes.md).
 - [ADR 0007](adr/0007-auth-sessions-and-bff.md) — own sessions behind a BFF, not an external IdP
 - [ADR 0008](adr/0008-pagination-idempotency-housekeeping.md) — keyset pagination, start idempotency, and background housekeeping
 - [ADR 0009](adr/0009-execution-ownership.md) — per-account execution ownership and operator scope
+- [ADR 0010](adr/0010-per-account-api-keys.md) — dashboard-issued per-account API keys with expiry and revocation

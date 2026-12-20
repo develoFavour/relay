@@ -87,7 +87,7 @@ local environment.
    | `DATABASE_URL` | Direct Neon TLS connection string |
    | `ADMIN_EMAIL` | Admin sign-in email |
    | `ADMIN_PASSWORD` | Admin password generated with `openssl rand -hex 32` |
-   | `RELAY_API_TOKEN` | Bearer token for CLI/scripts generated with `openssl rand -hex 32` |
+   | `RELAY_API_TOKEN` | Deployment operator bearer token generated with `openssl rand -hex 32` (per-account API keys are issued in the dashboard) |
 
    Optional: `WORKER_COUNT` (default `4`), `LEASE_DURATION` (`30s`),
    `POLL_INTERVAL` (`500ms`), `ACTIVITY_TIMEOUT` (`30s`), `SHUTDOWN_TIMEOUT`
@@ -115,8 +115,10 @@ local environment.
    seeds the admin account from `ADMIN_EMAIL`/`ADMIN_PASSWORD` on boot
    (`EnsureUser` is idempotent and does not overwrite an existing password),
    applies migrations including `000004` (execution idempotency key and pagination
-   indexes) and `000005` (per-account `owner_id`, backfilled to the earliest
-   account when one exists), and starts the hourly session-purge goroutine.
+   indexes), `000005` (per-account `owner_id`, backfilled to the earliest
+   account when one exists), and `000006` (`api_keys` for dashboard-issued
+   account credentials), and starts the hourly auth-purge goroutine for expired
+   sessions and API keys.
 
 ### Alternative: Fly.io (always-on)
 
@@ -254,10 +256,14 @@ provides the same name; otherwise use a reachable host/database network.
   key, so they remain only in the operator bearer-token scope and disappear
   from dashboard sessions; delete those executions first if you want them
   removed.
-- **Rotating the API token.** Update `RELAY_API_TOKEN` in Render's environment
-  settings (redeploy/restart), then update CI/scripts and the CLI environment.
-  The Vercel dashboard does not store the bearer token; it uses the admin
-  session cookie.
+- **Rotating the operator token.** Update `RELAY_API_TOKEN` in Render's
+  environment settings (redeploy/restart), then update any operator scripts and
+  the CLI environment. The Vercel dashboard does not store the bearer token; it
+  uses the session cookie. Per-account API keys are independent of this
+  variable: issue them under `/api-keys` in the dashboard (the token is shown
+  once), and revoke or rotate one key without touching other clients or the
+  operator credential. Expired and revoked keys return `401`; keys belong to
+  their account's execution scope and cannot manage other keys.
 - **Session expiry and cleanup.** Sessions survive API restarts because they
   live in Postgres. Sliding expiry renews when less than half of `SESSION_TTL`
   remains, capped by `SESSION_ABSOLUTE_TTL`; expired sessions are rejected and
@@ -269,11 +275,13 @@ provides the same name; otherwise use a reachable host/database network.
   API's `403` error. Each account is isolated by execution ownership
   (`owner_id`, migration `000005`): sessions only list, inspect, start, and
   control their own executions, and their stats are owner-scoped. The seeded
-  admin is also a normal account; the bearer token is the operator credential
-  that can see every execution and start unowned runs. Legacy executions
-  created before migration `000005` are assigned to the earliest account when
-  one exists (otherwise they remain unowned and visible only to the bearer
-  token). There is no email verification, role model, or execution sharing.
+  admin is also a normal account; the operator token is the deployment-wide
+  credential that can see every execution and start unowned runs, while
+  dashboard-issued API keys act as their owning account and can be revoked
+  individually. Legacy executions created before migration `000005` are
+  assigned to the earliest account when one exists (otherwise they remain
+  unowned and visible only to the operator token). There is no email
+  verification, role model, per-key permission scope, or execution sharing.
   Signup is rate-limited per email in memory (5 attempts per 15 minutes,
   separate from login buckets).
 - **Observability.** `GET /metrics` is public and serves Prometheus text for
