@@ -121,7 +121,7 @@ func TestRunSessionHousekeepingPurgesPeriodically(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runSessionHousekeeping(runCtx, svc, log, 5*time.Millisecond)
+		runAuthHousekeeping(runCtx, svc, log, 5*time.Millisecond)
 	}()
 	defer func() {
 		cancel()

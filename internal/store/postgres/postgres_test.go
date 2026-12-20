@@ -36,7 +36,7 @@ func newTestStore(t testing.TB) *postgres.Store {
 	if err := postgres.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `truncate executions, users, sessions cascade`); err != nil {
+	if _, err := pool.Exec(ctx, `truncate executions, api_keys, users, sessions cascade`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	return postgres.New(pool)
@@ -843,5 +843,104 @@ func TestDeleteExpiredSessions(t *testing.T) {
 	}
 	if _, err := st.GetSessionByTokenHash(ctx, "active"); err != nil {
 		t.Fatalf("active session was removed: %v", err)
+	}
+}
+
+func TestAPIKeyPersistence(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	user := domain.User{ID: uuid.New(), Email: "keys@test.local", PasswordHash: "hash", CreatedAt: now}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	other := domain.User{ID: uuid.New(), Email: "other-keys@test.local", PasswordHash: "hash", CreatedAt: now}
+	if err := st.CreateUser(ctx, other); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+
+	first := domain.APIKey{
+		ID: uuid.New(), UserID: user.ID, Name: "first", Prefix: "relay_ak_abcdefgh",
+		KeyHash: "hash-one", CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := st.CreateAPIKey(ctx, first); err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	dup := first
+	dup.ID = uuid.New()
+	if err := st.CreateAPIKey(ctx, dup); !errors.Is(err, domain.ErrDuplicate) {
+		t.Fatalf("duplicate hash error = %v, want ErrDuplicate", err)
+	}
+	second := domain.APIKey{
+		ID: uuid.New(), UserID: user.ID, Name: "second", Prefix: "relay_ak_12345678",
+		KeyHash: "hash-two", CreatedAt: now.Add(time.Second), ExpiresAt: now.Add(48 * time.Hour),
+	}
+	if err := st.CreateAPIKey(ctx, second); err != nil {
+		t.Fatalf("create second key: %v", err)
+	}
+	if err := st.CreateAPIKey(ctx, domain.APIKey{
+		ID: uuid.New(), UserID: other.ID, Name: "other", Prefix: "relay_ak_otherpre",
+		KeyHash: "hash-other", CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatalf("create other key: %v", err)
+	}
+
+	got, err := st.GetAPIKeyByHash(ctx, "hash-one")
+	if err != nil || got.ID != first.ID || got.UserID != user.ID || got.LastUsedAt != nil {
+		t.Fatalf("get by hash = %+v, %v", got, err)
+	}
+	if _, err := st.GetAPIKeyByHash(ctx, "missing"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing hash error = %v, want ErrNotFound", err)
+	}
+
+	if err := st.TouchAPIKey(ctx, first.ID, now.Add(time.Minute)); err != nil {
+		t.Fatalf("touch key: %v", err)
+	}
+	got, err = st.GetAPIKeyByHash(ctx, "hash-one")
+	if err != nil || got.LastUsedAt == nil || !got.LastUsedAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("touched key = %+v, %v, want last used at now+1m", got, err)
+	}
+	if err := st.TouchAPIKey(ctx, uuid.New(), now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("touch missing key error = %v, want ErrNotFound", err)
+	}
+
+	listed, err := st.ListAPIKeysByUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("list keys: %v", err)
+	}
+	if len(listed) != 2 || listed[0].ID != second.ID || listed[1].ID != first.ID {
+		t.Fatalf("listed keys = %+v, want newest first", listed)
+	}
+	if listed[1].LastUsedAt == nil || !listed[1].LastUsedAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("listed last used = %v, want now+1m", listed[1].LastUsedAt)
+	}
+
+	if err := st.DeleteAPIKey(ctx, first.ID, other.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign delete error = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetAPIKeyByHash(ctx, "hash-one"); err != nil {
+		t.Fatalf("foreign delete removed the key: %v", err)
+	}
+	if err := st.DeleteAPIKey(ctx, first.ID, user.ID); err != nil {
+		t.Fatalf("delete key: %v", err)
+	}
+	if _, err := st.GetAPIKeyByHash(ctx, "hash-one"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deleted key error = %v, want ErrNotFound", err)
+	}
+
+	// Expired keys are purged by deadline; active ones survive.
+	n, err := st.DeleteExpiredAPIKeys(ctx, now.Add(36*time.Hour))
+	if err != nil {
+		t.Fatalf("delete expired keys: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("deleted %d expired keys, want 2", n)
+	}
+	if _, err := st.GetAPIKeyByHash(ctx, "hash-two"); err != nil {
+		t.Fatalf("unexpired key was removed: %v", err)
+	}
+	if _, err := st.GetAPIKeyByHash(ctx, "hash-other"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expired other key error = %v, want ErrNotFound", err)
 	}
 }

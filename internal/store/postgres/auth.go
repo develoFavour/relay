@@ -9,6 +9,7 @@ import (
 	"github.com/develoFavour/relay/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // CreateUser inserts a user. Duplicate emails return domain.ErrDuplicate.
@@ -110,4 +111,109 @@ func (s *Store) DeleteExpiredSessions(ctx context.Context, before time.Time) (in
 		return 0, fmt.Errorf("delete expired sessions: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// CreateAPIKey inserts a per-account machine credential.
+func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey) error {
+	_, err := s.pool.Exec(ctx, `
+		insert into api_keys (id, user_id, name, prefix, key_hash, created_at,
+		                      expires_at, last_used_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		key.ID, key.UserID, key.Name, key.Prefix, key.KeyHash,
+		key.CreatedAt, key.ExpiresAt, key.LastUsedAt)
+	if isUniqueViolation(err) {
+		return domain.ErrDuplicate
+	}
+	if err != nil {
+		return fmt.Errorf("create api key: %w", err)
+	}
+	return nil
+}
+
+// GetAPIKeyByHash resolves an API key by the hash of its bearer token.
+func (s *Store) GetAPIKeyByHash(ctx context.Context, keyHash string) (domain.APIKey, error) {
+	return scanAPIKey(s.pool.QueryRow(ctx, `
+		select id, user_id, name, prefix, key_hash, created_at, expires_at, last_used_at
+		from api_keys where key_hash = $1`, keyHash))
+}
+
+// ListAPIKeysByUser returns one account's keys, newest first.
+func (s *Store) ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]domain.APIKey, error) {
+	rows, err := s.pool.Query(ctx, `
+		select id, user_id, name, prefix, key_hash, created_at, expires_at, last_used_at
+		from api_keys where user_id = $1
+		order by created_at desc, id desc`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list api keys: %w", err)
+	}
+	defer rows.Close()
+
+	keys := make([]domain.APIKey, 0)
+	for rows.Next() {
+		key, err := scanAPIKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list api keys: %w", err)
+	}
+	return keys, nil
+}
+
+// TouchAPIKey records the last successful use of a key.
+func (s *Store) TouchAPIKey(ctx context.Context, id uuid.UUID, usedAt time.Time) error {
+	tag, err := s.pool.Exec(ctx, `update api_keys set last_used_at = $2 where id = $1`, id, usedAt)
+	if err != nil {
+		return fmt.Errorf("touch api key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// DeleteAPIKey revokes a key only when it belongs to userID.
+func (s *Store) DeleteAPIKey(ctx context.Context, id, userID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `delete from api_keys where id = $1 and user_id = $2`, id, userID)
+	if err != nil {
+		return fmt.Errorf("delete api key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// DeleteExpiredAPIKeys removes keys whose expiry has passed.
+func (s *Store) DeleteExpiredAPIKeys(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `delete from api_keys where expires_at < $1`, before)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired api keys: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+type apiKeyScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAPIKey(row apiKeyScanner) (domain.APIKey, error) {
+	var (
+		key      domain.APIKey
+		lastUsed pgtype.Timestamptz
+	)
+	if err := row.Scan(&key.ID, &key.UserID, &key.Name, &key.Prefix, &key.KeyHash,
+		&key.CreatedAt, &key.ExpiresAt, &lastUsed); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return key, domain.ErrNotFound
+		}
+		return key, fmt.Errorf("get api key: %w", err)
+	}
+	if lastUsed.Valid {
+		used := lastUsed.Time
+		key.LastUsedAt = &used
+	}
+	return key, nil
 }

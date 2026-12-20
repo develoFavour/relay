@@ -22,6 +22,7 @@ type Store struct {
 	activityResults map[string]struct{}
 	users           map[uuid.UUID]domain.User
 	sessions        map[uuid.UUID]domain.Session
+	apiKeys         map[uuid.UUID]domain.APIKey
 }
 
 // New returns an empty store.
@@ -33,6 +34,7 @@ func New() *Store {
 		activityResults: make(map[string]struct{}),
 		users:           make(map[uuid.UUID]domain.User),
 		sessions:        make(map[uuid.UUID]domain.Session),
+		apiKeys:         make(map[uuid.UUID]domain.APIKey),
 	}
 }
 
@@ -406,6 +408,90 @@ func (s *Store) DeleteExpiredSessions(_ context.Context, before time.Time) (int6
 	return n, nil
 }
 
+func (s *Store) CreateAPIKey(_ context.Context, key domain.APIKey) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.apiKeys {
+		if existing.KeyHash == key.KeyHash {
+			return domain.ErrDuplicate
+		}
+	}
+	s.apiKeys[key.ID] = cloneAPIKey(key)
+	return nil
+}
+
+func (s *Store) GetAPIKeyByHash(_ context.Context, keyHash string) (domain.APIKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, key := range s.apiKeys {
+		if key.KeyHash == keyHash {
+			return cloneAPIKey(key), nil
+		}
+	}
+	return domain.APIKey{}, domain.ErrNotFound
+}
+
+func (s *Store) ListAPIKeysByUser(_ context.Context, userID uuid.UUID) ([]domain.APIKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	keys := make([]domain.APIKey, 0)
+	for _, key := range s.apiKeys {
+		if key.UserID == userID {
+			keys = append(keys, cloneAPIKey(key))
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if !keys[i].CreatedAt.Equal(keys[j].CreatedAt) {
+			return keys[i].CreatedAt.After(keys[j].CreatedAt)
+		}
+		return keys[i].ID.String() > keys[j].ID.String()
+	})
+	return keys, nil
+}
+
+func (s *Store) TouchAPIKey(_ context.Context, id uuid.UUID, usedAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key, ok := s.apiKeys[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	used := usedAt
+	key.LastUsedAt = &used
+	s.apiKeys[id] = key
+	return nil
+}
+
+func (s *Store) DeleteAPIKey(_ context.Context, id, userID uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key, ok := s.apiKeys[id]
+	if !ok || key.UserID != userID {
+		return domain.ErrNotFound
+	}
+	delete(s.apiKeys, id)
+	return nil
+}
+
+func (s *Store) DeleteExpiredAPIKeys(_ context.Context, before time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+	for id, key := range s.apiKeys {
+		if key.ExpiresAt.Before(before) {
+			delete(s.apiKeys, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *Store) Stats(_ context.Context, ownerID *uuid.UUID) (domain.Stats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -446,6 +532,14 @@ func cloneExecution(e domain.Execution) domain.Execution {
 func cloneEvent(e domain.Event) domain.Event {
 	e.Payload = append([]byte(nil), e.Payload...)
 	return e
+}
+
+func cloneAPIKey(k domain.APIKey) domain.APIKey {
+	if k.LastUsedAt != nil {
+		used := *k.LastUsedAt
+		k.LastUsedAt = &used
+	}
+	return k
 }
 
 func cloneTask(t domain.Task) domain.Task {

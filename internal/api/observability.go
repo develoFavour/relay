@@ -70,12 +70,16 @@ func routeLabel(path string) string {
 		"/api/v1/auth/login",
 		"/api/v1/auth/signup",
 		"/api/v1/auth/logout",
-		"/api/v1/auth/me":
+		"/api/v1/auth/me",
+		"/api/v1/auth/api-keys":
 		return path
 	}
 
 	rest, ok := strings.CutPrefix(path, "/api/v1/executions/")
 	if !ok {
+		if strings.HasPrefix(path, "/api/v1/auth/api-keys/") {
+			return "/api/v1/auth/api-keys/{id}"
+		}
 		return "other"
 	}
 	segments := strings.Split(rest, "/")

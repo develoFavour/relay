@@ -100,6 +100,9 @@ func New(eng *engine.Engine, st store.Store, log *slog.Logger, cfg Config) http.
 		mux.HandleFunc("POST /api/v1/auth/signup", s.handleSignup)
 		mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 		mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
+		mux.HandleFunc("GET /api/v1/auth/api-keys", s.handleListAPIKeys)
+		mux.HandleFunc("POST /api/v1/auth/api-keys", s.handleCreateAPIKey)
+		mux.HandleFunc("DELETE /api/v1/auth/api-keys/{id}", s.handleRevokeAPIKey)
 	}
 	if s.chaos != nil {
 		mux.HandleFunc("GET /api/v1/chaos", s.handleGetChaos)
@@ -131,7 +134,7 @@ func withCORS(origins []string, next http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
-			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key")
 			h.Set("Access-Control-Expose-Headers", "X-Request-Id, X-Next-Cursor")
 			h.Set("Access-Control-Max-Age", "600")

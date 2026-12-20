@@ -42,6 +42,12 @@ type Store interface {
 	TouchSession(ctx context.Context, id uuid.UUID, expiresAt, lastSeenAt time.Time) error
 	DeleteSession(ctx context.Context, id uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context, before time.Time) (int64, error)
+	CreateAPIKey(ctx context.Context, key domain.APIKey) error
+	GetAPIKeyByHash(ctx context.Context, keyHash string) (domain.APIKey, error)
+	ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]domain.APIKey, error)
+	TouchAPIKey(ctx context.Context, id uuid.UUID, usedAt time.Time) error
+	DeleteAPIKey(ctx context.Context, id, userID uuid.UUID) error
+	DeleteExpiredAPIKeys(ctx context.Context, before time.Time) (int64, error)
 }
 
 // Config tunes session lifetimes. Zero values get defaults.
@@ -258,9 +264,18 @@ func (s *Service) UserByID(ctx context.Context, id uuid.UUID) (domain.User, erro
 	return s.store.GetUserByID(ctx, id)
 }
 
-// PurgeExpired deletes sessions that can no longer be used.
+// PurgeExpired deletes sessions and API keys that can no longer be used.
 func (s *Service) PurgeExpired(ctx context.Context) (int64, error) {
-	return s.store.DeleteExpiredSessions(ctx, s.cfg.Now().UTC())
+	now := s.cfg.Now().UTC()
+	sessions, err := s.store.DeleteExpiredSessions(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	keys, err := s.store.DeleteExpiredAPIKeys(ctx, now)
+	if err != nil {
+		return sessions, err
+	}
+	return sessions + keys, nil
 }
 
 func normalizeEmail(email string) string {

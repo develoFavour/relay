@@ -116,7 +116,7 @@ func run() error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runSessionHousekeeping(ctx, authSvc, log, time.Hour)
+		runAuthHousekeeping(ctx, authSvc, log, time.Hour)
 	}()
 
 	apiCfg := api.Config{
@@ -158,21 +158,21 @@ func run() error {
 	return nil
 }
 
-// runSessionHousekeeping periodically deletes expired auth sessions so the
-// sessions table does not grow unboundedly.
-func runSessionHousekeeping(ctx context.Context, authSvc *auth.Service, log *slog.Logger, interval time.Duration) {
+// runAuthHousekeeping periodically deletes expired auth sessions and API
+// keys so those tables do not grow unboundedly.
+func runAuthHousekeeping(ctx context.Context, authSvc *auth.Service, log *slog.Logger, interval time.Duration) {
 	purge := func() {
 		purgeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		n, err := authSvc.PurgeExpired(purgeCtx)
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Error("purge expired sessions", "error", err)
+				log.Error("purge expired auth data", "error", err)
 			}
 			return
 		}
 		if n > 0 {
-			log.Info("purged expired sessions", "count", n)
+			log.Info("purged expired auth data", "count", n)
 		}
 	}
 

@@ -19,8 +19,9 @@ const SessionCookieName = "relay_session"
 
 // principal is the authenticated caller of a request.
 type principal struct {
-	kind    string // "session" or "token"
+	kind    string // "session", "api_key" or "token"
 	session domain.Session
+	apiKey  domain.APIKey
 }
 
 type principalKey struct{}
@@ -34,16 +35,25 @@ func principalFrom(ctx context.Context) (principal, bool) {
 	return p, ok
 }
 
-// userScope returns the session account whose executions a request may
-// touch. Nil means operator scope (bearer token or auth disabled), which
-// spans every owner.
+// userScope returns the account whose executions a request may touch. Nil
+// means operator scope (deployment bearer token or auth disabled), which
+// spans every owner. Dashboard sessions and per-account API keys both map
+// to their user's scope.
 func userScope(r *http.Request) *uuid.UUID {
 	p, ok := principalFrom(r.Context())
-	if !ok || p.kind != "session" {
+	if !ok {
 		return nil
 	}
-	id := p.session.UserID
-	return &id
+	switch p.kind {
+	case "session":
+		id := p.session.UserID
+		return &id
+	case "api_key":
+		id := p.apiKey.UserID
+		return &id
+	default:
+		return nil
+	}
 }
 
 // executionOwner is the owner assigned to executions started by a request.
@@ -78,8 +88,8 @@ func (s *Server) loadVisibleExecution(w http.ResponseWriter, r *http.Request, id
 }
 
 // requireAuth guards the API surface. Health, metrics and the auth entry
-// points remain public. It accepts either a dashboard session cookie or a
-// machine bearer token.
+// points remain public. It accepts a dashboard session cookie, a deployment
+// operator bearer token, or a per-account API key.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -88,12 +98,25 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		// Machine clients (CLI, scripts) present a bearer token.
-		if s.apiToken != "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		// Machine clients (CLI, scripts) present a bearer token. The
+		// deployment token is the operator scope; account API keys resolve
+		// to their owner and only see that account's executions.
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(s.apiToken)) == 1 {
+			if s.apiToken != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(s.apiToken)) == 1 {
 				next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{kind: "token"})))
 				return
+			}
+			if s.auth != nil && auth.IsAPIKeyToken(provided) {
+				key, err := s.auth.AuthenticateAPIKey(r.Context(), provided)
+				if err == nil {
+					next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{kind: "api_key", apiKey: key})))
+					return
+				}
+				if !errors.Is(err, auth.ErrInvalidAPIKey) {
+					s.writeEngineError(w, err)
+					return
+				}
 			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid API token")
 			return
@@ -232,6 +255,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.kind == "token" {
 		writeData(w, http.StatusOK, map[string]any{"kind": "token"})
+		return
+	}
+	if p.kind == "api_key" {
+		user, err := s.auth.UserByID(r.Context(), p.apiKey.UserID)
+		if err != nil {
+			s.writeEngineError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, map[string]any{
+			"kind":   "api_key",
+			"user":   userResponse{ID: user.ID.String(), Email: user.Email},
+			"apiKey": toAPIKeyResponse(p.apiKey),
+		})
 		return
 	}
 

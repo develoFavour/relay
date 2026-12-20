@@ -25,3 +25,16 @@ type Session struct {
 	ExpiresAt         time.Time
 	AbsoluteExpiresAt time.Time
 }
+
+// APIKey is a per-account machine credential. Only the SHA-256 hash of the
+// bearer token is stored; Prefix is a safe display fragment for the dashboard.
+type APIKey struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Name       string
+	Prefix     string
+	KeyHash    string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	LastUsedAt *time.Time
+}
